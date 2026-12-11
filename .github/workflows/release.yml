@@ -1,0 +1,47 @@
+name: Publish release
+
+# After the Docker image is published, create a GitHub release "build-<run number>" with the
+# Unraid template attached as unraid-template.xml. Community Applications copies that file from
+# the latest release (see rcodehub/Unraid-CA-Apps, apps.json). Uses only this repository's own
+# built-in token, so no secrets are needed.
+
+on:
+  workflow_run:
+    workflows: ["Build and publish image"]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      BUILD_NUMBER: ${{ github.event.workflow_run.run_number || github.run_number }}
+      SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SHA }}
+          persist-credentials: false
+
+      - name: Stamp the template
+        run: python3 .github/scripts/stamp_template.py unraid/my-Credit-Keepalive.xml "$RUNNER_TEMP/unraid-template.xml"
+
+      - name: Create the release (or replace its template if it exists)
+        run: |
+          tag="build-${BUILD_NUMBER}"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$tag" "$RUNNER_TEMP/unraid-template.xml" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$tag" "$RUNNER_TEMP/unraid-template.xml" --repo "$GITHUB_REPOSITORY" \
+              --target "$SHA" --title "Credit-KeepAlive build ${BUILD_NUMBER}" \
+              --notes "Build ${BUILD_NUMBER}. The changes are in CHANGELOG.md and the template's Changes notes."
+          fi
