@@ -19,6 +19,7 @@ What Credit-KeepAlive can do now, grouped by area. The daily entries below have 
 
 - Auto-charge (per card, Edit Card): tick it when a recurring charge on the card counts as its use. Auto-charge cards get no reminders, no due date, and take no day from other cards. They still show on the dashboard and Overview, labelled as auto-charge. Mark Used still works.
 - Auto-charge check-ins: every auto-charge card sends a check-in reminder every few months (Settings, Reminders: Check auto-charge cards every, default 3 months, 1 to 24). The reminder asks you to confirm the charge is still running and to turn Auto-charge off if it has stopped. It has no Mark Used button and is sent even when nothing else is due. Overview shows the next check-in.
+- Saving a form (card, Settings, Card Settings) returns to the same place on the page instead of the top.
 
 ### 2026-11-27
 

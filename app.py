@@ -1984,6 +1984,31 @@ BASE = r"""<!doctype html>
   });
 })();
 </script>
+<script>
+(function () {
+  // Keep the scroll position when a form saves and the page comes back.
+  // Each page's position is remembered when you leave it. After a form is submitted,
+  // the page that loads next gets the position remembered for its own address.
+  var KEY = 'ck-scroll', FLAG = 'ck-restore', MAX_AGE = 30 * 60 * 1000;
+  function read() { try { return JSON.parse(sessionStorage.getItem(KEY)) || {}; } catch (e) { return {}; } }
+  function write(m) { try { sessionStorage.setItem(KEY, JSON.stringify(m)); } catch (e) {} }
+  document.addEventListener('submit', function () {
+    try { sessionStorage.setItem(FLAG, '1'); } catch (e) {}
+  }, true);
+  window.addEventListener('pagehide', function () {
+    var m = read();
+    m[location.pathname] = { y: window.scrollY, t: Date.now() };
+    write(m);
+  });
+  var restore = false;
+  try { restore = sessionStorage.getItem(FLAG) === '1'; sessionStorage.removeItem(FLAG); } catch (e) {}
+  if (!restore) return;
+  var entry = read()[location.pathname];
+  if (!entry || Date.now() - entry.t > MAX_AGE) return;
+  function go() { window.scrollTo(0, entry.y); }
+  if (document.readyState === 'complete') go(); else window.addEventListener('load', go);
+})();
+</script>
 </body>
 </html>
 """
