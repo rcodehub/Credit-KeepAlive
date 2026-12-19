@@ -15,6 +15,11 @@ What Credit-KeepAlive can do now, grouped by area. The daily entries below have 
 - **Security:** CSRF protection on every form, security headers, login lockout per address, a rate limit on Mark Used, a Secure cookie over HTTPS, no caching of pages with card details, and a password change signs out other browsers. Pictures from private network addresses are refused.
 - **Reliability:** The phone server starts reliably on first run. Every page shows its version (date, run number and commit). deploy.bat copies the files it needs.
 
+### 2026-12-19
+
+- Auto-charge (per card, Edit Card): tick it when a recurring charge on the card counts as its use. Auto-charge cards get no reminders, no due date, and take no day from other cards. They still show on the dashboard and Overview, labelled as auto-charge. Mark Used still works.
+- Auto-charge check-ins: every auto-charge card sends a check-in reminder every few months (Settings, Reminders: Check auto-charge cards every, default 3 months, 1 to 24). The reminder asks you to confirm the charge is still running and to turn Auto-charge off if it has stopped. It has no Mark Used button and is sent even when nothing else is due. Overview shows the next check-in.
+
 ### 2026-11-27
 
 - Last used date: enter the day a card was last used when adding or editing it. The next due date is worked out from that day. Leave it blank for a card never used. Future dates are refused. Entering a date does not add an entry to the usage history.
