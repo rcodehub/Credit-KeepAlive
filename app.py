@@ -5,6 +5,7 @@ a card is due for use again. Flask + SQLite, password login, a built-in
 scheduler, ntfy push (with tap-to-mark-used buttons), and Apprise for email and
 other alerts. Each person can have their own alerts and be turned off.
 """
+import calendar
 import csv
 import random
 from collections import Counter
@@ -68,6 +69,8 @@ DEFAULTS = {
     "notify_urls": os.environ.get("APPRISE_URLS", "").replace(",", "\n"),
     "notify_hour": os.environ.get("NOTIFY_HOUR", "9"),
     "renag_days": os.environ.get("RENAG_DAYS", "3"),
+    # Auto-charge cards get a check-in reminder this often, so a stopped charge gets switched off.
+    "auto_check_months": os.environ.get("AUTO_CHECK_MONTHS", "3"),
     "default_interval": os.environ.get("DEFAULT_INTERVAL_DAYS", "45"),
     # How far ahead of its cycle a card may come up, as a percent of the cycle, so cards don't all fall on one day.
     "stagger_percent": "25",
@@ -273,6 +276,10 @@ def init_db():
         conn.execute("ALTER TABLE cards ADD COLUMN due_on TEXT")
     if "exact_day" not in cc:
         conn.execute("ALTER TABLE cards ADD COLUMN exact_day INTEGER NOT NULL DEFAULT 0")
+    if "auto_charge" not in cc:
+        conn.execute("ALTER TABLE cards ADD COLUMN auto_charge INTEGER NOT NULL DEFAULT 0")
+    if "auto_checked_on" not in cc:
+        conn.execute("ALTER TABLE cards ADD COLUMN auto_checked_on TEXT")
     uc = _columns(conn, "usage_log")
     if "source" not in uc:
         conn.execute("ALTER TABLE usage_log ADD COLUMN source TEXT NOT NULL DEFAULT 'dashboard'")
@@ -970,15 +977,15 @@ def pick_day(lo, hi, load):
 
 def plan_saved_card(conn, card_id):
     """Pick the planned due date for one saved card, on a day with few other cards due."""
-    row = conn.execute("SELECT id, owner, last_used, interval_days, active, exact_day FROM cards WHERE id=?", (card_id,)).fetchone()
+    row = conn.execute("SELECT id, owner, last_used, interval_days, active, exact_day, auto_charge FROM cards WHERE id=?", (card_id,)).fetchone()
     if row is None:
         return None
-    if not row["active"]:
+    if not row["active"] or row["auto_charge"]:
         conn.execute("UPDATE cards SET due_on=NULL WHERE id=?", (card_id,))
         return None
     lo, hi = due_window(row["last_used"], row["interval_days"], date.today(), bool(row["exact_day"]))
     load = Counter(card_due_date(r) for r in conn.execute(
-        "SELECT * FROM cards WHERE active=1 AND id!=? AND LOWER(TRIM(owner))=?",
+        "SELECT * FROM cards WHERE active=1 AND auto_charge=0 AND id!=? AND LOWER(TRIM(owner))=?",
         (card_id, owner_key(row["owner"]))))
     day = pick_day(lo, hi, load)
     conn.execute("UPDATE cards SET due_on=? WHERE id=?", (day.isoformat(), card_id))
@@ -997,7 +1004,7 @@ def spread_all_cards(conn):
     Cards with the tightest windows are placed first. Returns (cards planned, days used).
     """
     today = date.today()
-    rows = conn.execute("SELECT id, owner, last_used, interval_days, exact_day FROM cards WHERE active=1").fetchall()
+    rows = conn.execute("SELECT id, owner, last_used, interval_days, exact_day FROM cards WHERE active=1 AND auto_charge=0").fetchall()
     windows = []
     for r in rows:
         lo, hi = due_window(r["last_used"], r["interval_days"], today, bool(r["exact_day"]))
@@ -1011,15 +1018,41 @@ def spread_all_cards(conn):
         load[day] += 1
         days_used.add(day)
         conn.execute("UPDATE cards SET due_on=? WHERE id=?", (day.isoformat(), cid))
-    conn.execute("UPDATE cards SET due_on=NULL WHERE active=0")
+    conn.execute("UPDATE cards SET due_on=NULL WHERE active=0 OR auto_charge=1")
     return len(windows), len(days_used)
+
+
+def add_months(d, n):
+    """The same day n months later (clamped to the month's last day)."""
+    m = d.month - 1 + n
+    y, m = d.year + m // 12, m % 12 + 1
+    return date(y, m, min(d.day, calendar.monthrange(y, m)[1]))
+
+
+def auto_check_months():
+    try:
+        return min(24, max(1, int(get_setting("auto_check_months") or 3)))
+    except ValueError:
+        return 3
+
+
+def next_auto_check(checked_on):
+    """When an auto-charge card's next check-in falls. Its clock starts when it was last checked."""
+    return add_months(date.fromisoformat(checked_on), auto_check_months())
 
 
 def card_view(card, images=None):
     nd = next_due(card)
     days = (nd - date.today()).days  # negative = overdue
+    auto = bool(card["auto_charge"]) and bool(card["active"])
     if not card["active"]:
         status, label, pct = "paused", "Paused", 0
+    elif auto:
+        status, label = "auto", "Auto-charge: no reminders"
+        pct = 0
+        if card["last_used"]:
+            start = date.fromisoformat(card["last_used"])
+            pct = max(0, min(100, round((date.today() - start).days * 100 / max(1, card["interval_days"]))))
     else:
         if card["last_used"]:
             start = date.fromisoformat(card["last_used"])
@@ -1048,6 +1081,8 @@ def card_view(card, images=None):
         "last_used": card["last_used"],
         "notes": card["notes"],
         "active": bool(card["active"]),
+        "auto": auto,
+        "auto_checked_on": card["auto_checked_on"],
         "next_due": nd.isoformat(),
         "days": days,
         "status": status,
@@ -1073,8 +1108,8 @@ def dashboard_stats(views):
     active = [v for v in views if v["active"]]
     return {
         "active": len(active),
-        "due": sum(1 for v in active if v["days"] <= 0),
-        "overdue": sum(1 for v in active if v["days"] < 0),
+        "due": sum(1 for v in active if not v["auto"] and v["days"] <= 0),
+        "overdue": sum(1 for v in active if not v["auto"] and v["days"] < 0),
         "paused": len(views) - len(active),
         "next": active[0] if active else None,
     }
@@ -1082,7 +1117,7 @@ def dashboard_stats(views):
 
 def grouped_views(filter_name, views):
     if filter_name == "due":
-        views = [v for v in views if v["active"] and v["days"] <= 0]
+        views = [v for v in views if v["active"] and not v["auto"] and v["days"] <= 0]
     elif filter_name == "paused":
         views = [v for v in views if not v["active"]]
     people = {p["name"].lower(): p for p in people_rows()}
@@ -1098,7 +1133,7 @@ def grouped_views(filter_name, views):
             "cards": cards,
             "is_person": p is not None,
             "enabled": bool(p["enabled"]) if p is not None else True,
-            "due": sum(1 for c in cards if c["active"] and c["days"] <= 0),
+            "due": sum(1 for c in cards if c["active"] and not c["auto"] and c["days"] <= 0),
         })
     return groups
 
@@ -1330,15 +1365,38 @@ def build_markdown(cards):
     return title, "\n\n".join(lines)
 
 
+CHECK_TEXT = ("This card is on auto-charge, so its recurring charge counts as use and it gets no reminders. "
+              "If that charge has stopped, open Edit Card and turn Auto-charge off.")
+
+
+def build_check_markdown(cards):
+    lines = [f"• **{card_line(v)}**" for v in cards]
+    lines.append(CHECK_TEXT)
+    base = app_address()
+    if base:
+        lines.append(f"[Open dashboard]({base}/)")
+    title = "Check an auto-charge card" if len(cards) == 1 else f"Check {len(cards)} auto-charge cards"
+    return title, "\n\n".join(lines)
+
+
 def deliver(ntfy, appr, cards, label):
     """Send due cards to one route. Returns (ok, message) or None if the route has no channels."""
+    uses = [v for v in cards if v.get("notice") != "check"]
+    checks = [v for v in cards if v.get("notice") == "check"]
     results = []
     if ntfy.strip():
-        for v in cards:  # one ntfy notification per card, each with its own button
+        for v in uses:  # one ntfy notification per card, each with its own button
             results.append(notify_ntfy(ntfy.strip(), f"Use {v['nickname']}", card_line(v), card_id=v["id"]))
+        for v in checks:  # check-ins have no button: the fix is in Edit Card
+            results.append(notify_ntfy(ntfy.strip(), f"Check auto-charge: {v['nickname']}",
+                                       f"{card_line(v)}. {CHECK_TEXT}"))
     if appr.strip():
-        title, body = build_markdown(cards)
-        results.append(notify_apprise(appr, title, body))
+        if uses:
+            title, body = build_markdown(uses)
+            results.append(notify_apprise(appr, title, body))
+        if checks:
+            title, body = build_check_markdown(checks)
+            results.append(notify_apprise(appr, title, body))
     if not results:
         return None
     return all(ok for ok, _ in results), f"{label}: " + " ".join(m for _, m in results)
@@ -1384,13 +1442,30 @@ def run_check(force=False):
     people = {p["name"].lower(): p for p in people_rows()}
 
     due = []
+    start_clock = []
     for v in all_card_views():
-        if not v["active"] or v["days"] > 0:
+        if not v["active"]:
+            continue
+        if v["auto"]:
+            # Auto-charge cards get a check-in every few months, even when they are not due.
+            if not v["auto_checked_on"]:
+                start_clock.append(v["id"])  # set before this change: start the clock now
+            elif force or today >= next_auto_check(v["auto_checked_on"]):
+                due.append(dict(v, notice="check"))
+            continue
+        if v["days"] > 0:
             continue
         ln = last.get(v["id"])
         if not force and ln and (today - date.fromisoformat(ln)).days < renag:
             continue
-        due.append(v)
+        due.append(dict(v, notice="use"))
+
+    if start_clock:
+        conn = db()
+        conn.executemany("UPDATE cards SET auto_checked_on=? WHERE id=?",
+                         [(today.isoformat(), i) for i in start_clock])
+        conn.commit()
+        conn.close()
 
     summary = {"due": len(due), "sent": 0, "failed": 0, "skipped": 0}
     if not due:
@@ -1421,6 +1496,7 @@ def run_check(force=False):
         routes.setdefault(key, (route, []))[1].append(v)
 
     sent_ids = []
+    check_ids = []
     for (ntfy, appr, label), cards in routes.values():
         res = deliver(ntfy, appr, cards, label)
         if res is None:
@@ -1429,16 +1505,21 @@ def run_check(force=False):
         ok, msg = res
         if ok:
             summary["sent"] += len(cards)
-            sent_ids += [c["id"] for c in cards]
+            sent_ids += [c["id"] for c in cards if c.get("notice") != "check"]
+            check_ids += [c["id"] for c in cards if c.get("notice") == "check"]
         else:
             summary["failed"] += len(cards)
             print(f"[notify] {msg}", flush=True)
 
-    if sent_ids:
+    if sent_ids or check_ids:
         conn = db()
         conn.executemany(
             "UPDATE cards SET last_notified=? WHERE id=?",
             [(today.isoformat(), i) for i in sent_ids],
+        )
+        conn.executemany(
+            "UPDATE cards SET auto_checked_on=? WHERE id=?",
+            [(today.isoformat(), i) for i in check_ids],
         )
         conn.commit()
         conn.close()
@@ -1639,7 +1720,7 @@ h2{font-size:1.1rem;margin:0}
 .pill.ok{background:rgba(23,166,115,.15);color:var(--ok)}
 .pill.off{background:rgba(138,147,166,.2);color:var(--paused)}
 .s-ok{background:var(--ok)} .s-soon{background:var(--soon)} .s-due{background:var(--due)}
-.s-overdue{background:var(--overdue)} .s-paused{background:var(--paused)}
+.s-overdue{background:var(--overdue)} .s-paused{background:var(--paused)} .s-auto{background:var(--ok)}
 .actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .actions input[type=date]{width:auto}
 .stack-col{display:flex;flex-direction:column;gap:12px}
@@ -1974,7 +2055,7 @@ DASHBOARD = r"""{% extends 'base.html' %}
       <div class="cardinfo">
         <div class="row">
           <span class="status s-{{ c.status }}">{{ c.label }}</span>
-          <span class="meta">Next {{ c.next_due }}</span>
+          {% if not c.auto %}<span class="meta">Next {{ c.next_due }}</span>{% endif %}
         </div>
         <div class="bar" title="{{ c.pct }}% of this cycle used"><span style="width: {{ c.pct }}%"></span></div>
         <div class="meta">Every {{ c.interval_days }} days · last used {{ c.last_used or 'never' }}</div>
@@ -2081,6 +2162,7 @@ CARD_FORM = r"""{% extends 'base.html' %}
     </div>
     <label class="check"><input type="checkbox" name="active" value="1" {{ 'checked' if card.active }}> Include in rotation</label>
     <label class="check"><input type="checkbox" name="exact_day" value="1" {{ 'checked' if card.exact_day }}> Fixed due date: always come up on the cycle end, never on a random day</label>
+    <label class="check"><input type="checkbox" name="auto_charge" value="1" {{ 'checked' if card.auto_charge }}> Auto-charge: a recurring charge on this card counts as its use, so it gets no reminders and no due date</label>
     <div class="actions">
       <button class="primary" type="submit">{{ 'Save changes' if editing else 'Add card' }}</button>
       <a class="ghost" href="{{ url_for('index') }}">Cancel</a>
@@ -2426,6 +2508,12 @@ SETTINGS = r"""{% extends 'base.html' %}
           <label>Remind again after (days)
             <input name="renag_days" type="number" min="1" value="{{ s.renag_days }}">
           </label>
+        </div>
+        <div class="two">
+          <label>Check auto-charge cards every (months)
+            <input name="auto_check_months" type="number" min="1" max="24" value="{{ s.auto_check_months }}">
+          </label>
+          <p class="meta">An auto-charge card sends a check-in reminder this often, to confirm its recurring charge is still running. Turn Auto-charge off if the charge has stopped.</p>
         </div>
         <div class="actions"><button class="primary" type="submit">Save Reminders</button></div>
       </form>
@@ -3351,6 +3439,7 @@ def _form_values():
         "theme": theme if theme in THEME_KEYS else "graphite",
         "active": 1 if f.get("active") else 0,
         "exact_day": 1 if f.get("exact_day") else 0,
+        "auto_charge": 1 if f.get("auto_charge") else 0,
         "last_used": last_used,
         "last_used_bad": last_used_bad,
     }
@@ -3365,7 +3454,7 @@ def _blank(owner=""):
     return {
         "issuer": "", "nickname": "", "owner": owner, "last4": "", "notes": "",
         "interval_days": int(get_setting("default_interval") or 45),
-        "theme": "graphite", "active": 1, "exact_day": 0,
+        "theme": "graphite", "active": 1, "exact_day": 0, "auto_charge": 0,
     }
 
 
@@ -3417,10 +3506,11 @@ def card_new():
         _catalog_and_image(v)
         conn = db()
         conn.execute(
-            "INSERT INTO cards(nickname, issuer, owner, last4, theme, interval_days, notes, active, last_used) "
-            "VALUES(?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO cards(nickname, issuer, owner, last4, theme, interval_days, notes, active, last_used, "
+            "auto_charge, auto_checked_on) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
             (v["nickname"], v["issuer"], v["owner"], v["last4"], v["theme"],
-             v["interval_days"], v["notes"], v["active"], v["last_used"] or None),
+             v["interval_days"], v["notes"], v["active"], v["last_used"] or None, v["auto_charge"],
+             date.today().isoformat() if v["auto_charge"] else None),
         )
         plan_saved_card(conn, conn.execute("SELECT last_insert_rowid()").fetchone()[0])
         conn.commit()
@@ -3445,19 +3535,24 @@ def card_edit(card_id):
         ensure_person(v["owner"])
         _catalog_and_image(v)
         conn = db()
-        prev = conn.execute("SELECT interval_days, active, exact_day, last_used FROM cards WHERE id=?", (card_id,)).fetchone()
+        prev = conn.execute("SELECT interval_days, active, exact_day, last_used, auto_charge FROM cards WHERE id=?", (card_id,)).fetchone()
         new_used = v["last_used"] or None
         conn.execute(
             "UPDATE cards SET nickname=?, issuer=?, owner=?, last4=?, theme=?, interval_days=?, "
-            "notes=?, active=?, exact_day=?, last_used=? WHERE id=?",
+            "notes=?, active=?, exact_day=?, last_used=?, auto_charge=? WHERE id=?",
             (v["nickname"], v["issuer"], v["owner"], v["last4"], v["theme"],
-             v["interval_days"], v["notes"], v["active"], v["exact_day"], new_used, card_id),
+             v["interval_days"], v["notes"], v["active"], v["exact_day"], new_used, v["auto_charge"], card_id),
         )
+        if prev is not None and bool(prev["auto_charge"]) != bool(v["auto_charge"]):
+            # Turning auto-charge on starts its check-in clock; turning it off clears it.
+            conn.execute("UPDATE cards SET auto_checked_on=? WHERE id=?",
+                         (date.today().isoformat() if v["auto_charge"] else None, card_id))
         if prev is not None and prev["last_used"] != new_used:
             conn.execute("UPDATE cards SET last_notified=NULL WHERE id=?", (card_id,))
         if (prev is None or prev["interval_days"] != v["interval_days"]
                 or bool(prev["exact_day"]) != bool(v["exact_day"])
                 or prev["last_used"] != new_used
+                or bool(prev["auto_charge"]) != bool(v["auto_charge"])
                 or (not prev["active"] and v["active"])):
             plan_saved_card(conn, card_id)
         conn.commit()
@@ -3468,7 +3563,7 @@ def card_edit(card_id):
         "issuer": row["issuer"], "nickname": row["nickname"], "owner": row["owner"],
         "last4": row["last4"], "notes": row["notes"], "interval_days": row["interval_days"],
         "theme": row["theme"] if row["theme"] in THEME_KEYS else "graphite", "active": row["active"],
-        "exact_day": row["exact_day"], "last_used": row["last_used"] or "",
+        "exact_day": row["exact_day"], "auto_charge": row["auto_charge"], "last_used": row["last_used"] or "",
     }
     return _render_card_form(v, editing=True, card_id=card_id)
 
@@ -4824,12 +4919,18 @@ def overview_page():
         name = " ".join(x for x in (r["issuer"], r["nickname"]) if x)
         if r["last4"]:
             name += f" ••{r['last4']}"
+        auto = bool(r["auto_charge"]) and bool(r["active"])
         item = {"name": name, "every": f"{r['interval_days']} days", "active": bool(r["active"]),
                 "last_used": _day_label(date.fromisoformat(r["last_used"])) if r["last_used"] else "Never",
                 "next_due": "", "status": "", "window": "", "spread": ""}
         if not r["active"]:
             paused += 1
             item.update(status="Paused", window="Not in rotation", spread="Paused cards are not planned.")
+        elif auto:
+            nxt = next_auto_check(r["auto_checked_on"] or today.isoformat())
+            item.update(status="Auto-charge", window="No due date",
+                        spread=f"A recurring charge counts as its use. No reminders, and it takes no day from other cards. "
+                               f"Check-in reminder {_day_label(nxt)}, then every {auto_check_months()} months.")
         else:
             planned = card_due_date(r)
             days = (planned - today).days
@@ -5129,7 +5230,7 @@ def settings_save():
     if "notify_urls" in request.form:
         set_setting("notify_urls", "\n".join(
             l.strip() for l in request.form.get("notify_urls", "").splitlines() if l.strip()))
-    for key, lo, hi in (("notify_hour", 0, 23), ("renag_days", 1, 365)):
+    for key, lo, hi in (("notify_hour", 0, 23), ("renag_days", 1, 365), ("auto_check_months", 1, 24)):
         if key in request.form:
             try:
                 set_setting(key, min(hi, max(lo, int(request.form.get(key, "")))))
