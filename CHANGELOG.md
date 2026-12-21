@@ -15,6 +15,10 @@ What Credit-KeepAlive can do now, grouped by area. The daily entries below have 
 - **Security:** CSRF protection on every form, security headers, login lockout per address, a rate limit on Mark Used, a Secure cookie over HTTPS, no caching of pages with card details, and a password change signs out other browsers. Pictures from private network addresses are refused.
 - **Reliability:** The phone server starts reliably on first run. Every page shows its version (date, run number and commit). deploy.bat copies the files it needs.
 
+### 2026-12-21
+
+- Each published image is scanned with Trivy. Findings (medium and up, fix available) are listed under Security, Code scanning, and in the run summary. The scan only reports.
+
 ### 2026-12-19
 
 - Auto-charge (per card, Edit Card): tick it when a recurring charge on the card counts as its use. Auto-charge cards get no reminders, no due date, and take no day from other cards. They still show on the dashboard and Overview, labelled as auto-charge. Mark Used still works.

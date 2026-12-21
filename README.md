@@ -84,6 +84,7 @@ log in again on each phone.
 - Keep the app on your home network, or behind a reverse proxy with HTTPS.
 - Five wrong passwords from one address lock the login for five minutes.
 - Mark used links in notifications work without a login. Each carries a secret token and can only mark a card as used.
+- Every published image is scanned with Trivy. Findings with a fix available are listed under the repository's Security tab (Code scanning). The scan only reports and never stops a publish.
 - Only the last 4 digits of each card are stored. Alert addresses and passwords are stored in `cards.db`,
   so protect the appdata folder.
 

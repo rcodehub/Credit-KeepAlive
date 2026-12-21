@@ -1,0 +1,7 @@
+version: 2
+updates:
+  # Proposes newer full commit SHAs for pinned actions, such as aquasecurity/trivy-action.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
