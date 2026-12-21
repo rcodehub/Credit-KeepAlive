@@ -17,6 +17,7 @@ What Credit-KeepAlive can do now, grouped by area. The daily entries below have 
 
 ### 2026-12-21
 
+- Fixed a start-up failure after reinstalling from the template with existing data: ntfy refused to start with "if upstream-base-url is set, base-url must also be set". The phone address is now read from Settings at start-up, and instant iPhone push is only turned on when an address is known.
 - Smaller image with fewer known vulnerabilities: pip is removed from the image after the install, the Python packages are at their latest releases, and the phone server (ntfy) is pinned to v2.38.4.
 - Each published image is scanned with Trivy. Findings (medium and up, fix available) are listed under Security, Code scanning, and in the run summary. The scan only reports.
 

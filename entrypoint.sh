@@ -3,9 +3,29 @@
 # If either one stops, the container stops and Docker restarts it.
 mkdir -p /data/ntfy
 
-# Lets iPhones receive instant push. Only poll requests go to ntfy.sh; message content stays here.
-# The phone server address is set in the app's Settings page, so nothing needs to be set here.
-export NTFY_UPSTREAM_BASE_URL="https://ntfy.sh"
+# The phone server address comes from the app's Settings page (saved in the database), or from
+# NTFY_BASE_URL if that is set. ntfy refuses an upstream URL without a base URL, so the upstream
+# (which lets iPhones receive instant push; only poll requests go to ntfy.sh) is set only when
+# an address is known.
+DB="${DB_PATH:-/data/cards.db}"
+PHONE_URL="${NTFY_BASE_URL:-}"
+if [ -z "$PHONE_URL" ] && [ -f "$DB" ]; then
+  PHONE_URL=$(python3 - "$DB" <<'PY'
+import sqlite3, sys
+try:
+    row = sqlite3.connect(sys.argv[1]).execute("SELECT value FROM settings WHERE key='phone_address'").fetchone()
+    print((row[0] if row else "").strip())
+except Exception:
+    print("")
+PY
+)
+fi
+if [ -n "$PHONE_URL" ]; then
+  export NTFY_BASE_URL="${PHONE_URL%/}"
+  export NTFY_UPSTREAM_BASE_URL="https://ntfy.sh"
+else
+  echo "The phone server address is not set yet, so instant iPhone push is off. Set Phone address in Settings, then restart the container." >&2
+fi
 
 trap 'kill $(jobs -p) 2>/dev/null' TERM INT
 
