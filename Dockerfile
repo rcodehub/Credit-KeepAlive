@@ -13,7 +13,8 @@ ENV APP_VERSION=${APP_VERSION} \
     NTFY_ENABLE_LOGIN=true
 
 # The ntfy server runs in this same container. Its program is copied from the official image.
-COPY --from=binwiederhier/ntfy:latest /usr/bin/ntfy /usr/local/bin/ntfy
+# Pinned to a release, so a rebuild can't change the phone server underneath us.
+COPY --from=binwiederhier/ntfy:v2.38.4 /usr/bin/ntfy /usr/local/bin/ntfy
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends tzdata \
@@ -21,7 +22,9 @@ RUN apt-get update \
 
 WORKDIR /app
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+# pip installs the packages above, then is removed so its own code isn't left in the image.
+RUN pip install --no-cache-dir -r requirements.txt \
+    && pip uninstall -y pip
 
 COPY app.py ntfy_accounts.py entrypoint.sh ./
 # Files saved on Windows can carry CRLF line endings, which break the shell script.

@@ -17,6 +17,7 @@ What Credit-KeepAlive can do now, grouped by area. The daily entries below have 
 
 ### 2026-12-21
 
+- Smaller image with fewer known vulnerabilities: pip is removed from the image after the install, the Python packages are at their latest releases, and the phone server (ntfy) is pinned to v2.38.4.
 - Each published image is scanned with Trivy. Findings (medium and up, fix available) are listed under Security, Code scanning, and in the run summary. The scan only reports.
 
 ### 2026-12-19
