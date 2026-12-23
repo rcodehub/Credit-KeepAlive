@@ -86,6 +86,19 @@ log in again on each phone.
 - Use a long password. For more protection, put a login page such as Cloudflare Access in front, and let only `/api/v1/` and `/used/` through it.
 - If every phone uses the Android app, there's no need to publish port 2586 at all.
 
+## iPhone web app
+
+An iPhone can use Credit-KeepAlive like an app, with reminders and without ntfy. It needs iOS 16.4 or later and an https address for the web app.
+
+1. In Safari on the iPhone, open your https address and log in.
+2. Tap **Share**, then **Add to Home Screen**.
+3. Open **KeepAlive** from the Home Screen and log in once more. The Home Screen app keeps its own login.
+4. Go to **Phones**, choose whose reminders to show, and press **Turn On Reminders**. Then press **Send Test**.
+
+Tapping a reminder opens the card with a Mark Used button. iPhone web apps can't have buttons on the reminder itself.
+Reminders travel through Apple's push service, encrypted so that only the phone can read them. The container needs to reach `web.push.apple.com`. If a reminder can't be sent, ntfy is used instead.
+Repeat these steps on each iPhone. Other browsers that support web push work the same way.
+
 ## Android app
 
 The app is an alternative to ntfy for Android phones (Android 8 or later). It shows every card, marks cards as used, and shows its own reminders.

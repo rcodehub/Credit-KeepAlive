@@ -35,6 +35,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
 import apprise
 import ntfy_accounts as ntfy_acct
+import webpush
 from apscheduler.schedulers.background import BackgroundScheduler
 import segno
 from flask import (Flask, Response, abort, flash, g, jsonify, redirect, render_template, request,
@@ -323,6 +324,9 @@ def init_db():
             created_on TEXT NOT NULL
         );
     """)
+    if "push" not in _columns(conn, "devices"):
+        # Set for a phone that uses the Home Screen web app: where to push its reminders (JSON). NULL = Android app.
+        conn.execute("ALTER TABLE devices ADD COLUMN push TEXT")
     # Every existing owner becomes a person (enabled, no alerts yet).
     conn.execute(
         "INSERT OR IGNORE INTO people(name) SELECT DISTINCT owner FROM cards WHERE TRIM(owner) != ''"
@@ -1473,16 +1477,53 @@ DEVICE_QUIET_DAYS = 3
 
 
 def phones_for(owner, today=None):
-    """Ids of the Android phones that show this owner's reminders and checked in lately.
+    """The phones that show this owner's reminders and can be expected to get one.
 
-    A phone that was lost, wiped or uninstalled stops counting after DEVICE_QUIET_DAYS, so its
-    owner's reminders go back to ntfy instead of silently disappearing.
+    An Android phone that was lost, wiped or uninstalled stops counting after DEVICE_QUIET_DAYS, so its
+    owner's reminders go back to ntfy instead of silently disappearing. A Home Screen web app always counts,
+    because sending to it says at once whether it is still there.
     """
     oldest = ((today or date.today()) - timedelta(days=DEVICE_QUIET_DAYS)).isoformat()
     conn = db()
-    rows = conn.execute("SELECT id, remind FROM devices WHERE last_seen >= ?", (oldest,)).fetchall()
+    rows = conn.execute("SELECT id, name, remind, push FROM devices WHERE push IS NOT NULL OR last_seen >= ?", (oldest,)).fetchall()
     conn.close()
-    return [r["id"] for r in rows if r["remind"] == "*" or r["remind"].lower() == owner_key(owner)]
+    return [r for r in rows if r["remind"] == "*" or r["remind"].lower() == owner_key(owner)]
+
+
+def push_key():
+    """This server's key for signing pushes. Made once and kept, because phones subscribe to this exact key."""
+    if not get_setting("push_key"):
+        set_setting("push_key", webpush.new_key())
+    return get_setting("push_key")
+
+
+def push_to(phone, title, text, url, topic=None):
+    """Send to a Home Screen web app. Returns None if the push service took it, or why it didn't."""
+    contact = app_address() if app_address().startswith("https://") else "https://github.com/rcodehub/credit-keepalive"
+    due = sum(1 for v in all_card_views() if v["active"] and not v["auto"] and v["days"] <= 0)
+    try:
+        webpush.send(json.loads(phone["push"]), {"title": title, "body": text, "url": url, "tag": topic or "test", "due": due},
+                     push_key(), contact, topic)
+        return None
+    except webpush.Gone:
+        remove_device(phone["id"])
+        return "The web app was removed from that phone, or its notifications were turned off, so it's gone from this list."
+    except Exception as err:  # no internet, or the push service refused it
+        print(f"[push] {phone['name']}: {err}", flush=True)
+        return f"It could not be sent: {err}"
+
+
+CHECK_ASK = "Is its recurring charge still running? If it has stopped, turn Auto-charge off."
+
+
+def remind_phone(phone, v):
+    """Get one card's reminder to one phone. True if it is on its way."""
+    if not phone["push"]:
+        queue_notice(phone["id"], v["id"], v["notice"])  # the Android app collects it
+        return True
+    check = v["notice"] == "check"
+    return push_to(phone, f"Check auto-charge: {v['nickname']}" if check else f"Use {v['nickname']}",
+                   CHECK_ASK if check else card_line(v), f"/remind/{v['id']}", f"card-{v['id']}") is None
 
 
 def queue_notice(device_id, card_id, kind):
@@ -1547,9 +1588,8 @@ def run_check(force=False):
             summary["skipped"] += 1
             continue
         via = p["phone_via"] if p is not None else get_setting("no_owner_via")
-        phones = phones_for(v["owner"], today) if via in ("app", "both") else []
-        for device_id in phones:
-            queue_notice(device_id, v["id"], v["notice"])
+        # Only phones the reminder really went to count. If none, ntfy is used as well.
+        phones = [d for d in (phones_for(v["owner"], today) if via in ("app", "both") else []) if remind_phone(d, v)]
         if phones:
             in_app[v["id"]] = v
         no_ntfy = bool(phones) and via == "app"
@@ -1768,6 +1808,13 @@ nav a.on,nav a:hover{background:var(--card);color:var(--text)}
 h1{font-size:clamp(1.5rem,3vw,2rem);margin:0 0 6px;letter-spacing:-.02em}
 h2{font-size:1.1rem;margin:0}
 .meta{color:var(--muted);font-size:.9rem}
+@media (max-width:640px){
+  .top{position:static}
+  .topbar{gap:8px}
+  nav{order:3;flex:1 0 100%;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;margin:0 -16px;padding:0 16px}
+  nav a{white-space:nowrap;padding:9px 12px}
+  input,select,textarea{font-size:16px!important}  /* below 16px an iPhone zooms in on every tap */
+}
 .panel{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);padding:18px}
 .stack{display:flex;flex-direction:column;gap:16px}
 .toast{background:var(--text);color:var(--bg);padding:12px 16px;border-radius:12px;margin-bottom:16px;font-weight:600;box-shadow:var(--shadow)}
@@ -1955,9 +2002,13 @@ BASE = r"""<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>{% block title %}Credit-KeepAlive{% endblock %}</title>
+<link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">
+<link rel="apple-touch-icon" href="/app-icon-180.png"><link rel="icon" type="image/png" href="/app-icon-192.png">
+<meta name="apple-mobile-web-app-title" content="KeepAlive">
+<meta name="csrf" content="{{ csrf_value }}">
 <style>{{ css|safe }}</style><style id="look-css">{{ look_css|safe }}</style>
 </head>
-<body>
+<body{% if stats is defined %} data-due="{{ stats.due }}"{% endif %}>
 <header class="top"><div class="wrap topbar">
   <a class="brand" href="{{ url_for('index') }}"><span class="logo">💳</span>Credit-KeepAlive</a>
   {% if session.get('auth') %}
@@ -2033,6 +2084,7 @@ BASE = r"""<!doctype html>
 {% block content %}{% endblock %}
 </main>
 <footer class="wrap meta" style="padding:18px 0 28px;text-align:center">Credit-KeepAlive{% if app_version %} version {{ app_version }}{% endif %}</footer>
+{% if session.get('auth') %}<script src="/web-app.js" defer></script>{% endif %}
 <script>
 (function () {
   var panel = document.querySelector('.theme-panel form');
@@ -2540,15 +2592,36 @@ PHONES = r"""{% extends 'base.html' %}
 <div class="hero">
   <div>
     <h1>Phones</h1>
-    <p class="meta">Phones with the Credit-KeepAlive Android app. The app shows its own reminders, so a phone that has it doesn't need ntfy.
-    Every paired phone can see and change all cards.</p>
+    <p class="meta">Phones that get reminders without ntfy: the Android app, or the web app on an iPhone's Home Screen.
+    Every phone here can see and change all cards.</p>
   </div>
 </div>
 <div class="stack">
+<section class="panel" id="this-phone" data-key="{{ push_public }}">
+  <h2>iPhone Web App</h2>
+  <div data-state="needs-https" hidden><p>To set up an iPhone, open this page on it at your <b>https</b> address{% if public %}: <code>{{ public }}</code>{% endif %}. Reminders don't work over plain http.</p></div>
+  <div data-state="unsupported" hidden><p>This browser can't show reminders. On an iPhone, use Safari with iOS 16.4 or later.</p></div>
+  <div data-state="add-to-home" hidden>
+    <p>Put Credit-KeepAlive on this iPhone's Home Screen first:</p>
+    <ol style="padding-left:1.3em;margin:0 0 6px"><li>Tap <b>Share</b> in Safari.</li><li>Choose <b>Add to Home Screen</b>. If you see Open as Web App, leave it on.</li><li>Open <b>KeepAlive</b> from the Home Screen, log in, and come back to this page.</li></ol>
+  </div>
+  <div data-state="denied" hidden><p>Notifications are blocked for this app. Turn them on in the phone's Settings, under Notifications, then KeepAlive.</p></div>
+  <div data-state="on" hidden><p>Reminders are on for this phone or browser. It's in the list below, where you can send a test or remove it.</p></div>
+  <form data-state="off" class="form" hidden>
+    <p class="meta">Turn on reminders for the phone or browser you're using now.</p>
+    <label>Show reminders for
+      <select name="remind"><option value="*">Everyone</option>{% for p in people %}<option value="{{ p.name }}">{{ p.name }}</option>{% endfor %}</select>
+    </label>
+    <label>Name for this phone <input name="phone" maxlength="60" placeholder="Such as Ann's iPhone" autocomplete="off"></label>
+    <label class="check"><input type="checkbox" name="switch_via" value="1" checked> Use the app instead of ntfy for these reminders</label>
+    <div class="actions"><button class="primary" type="submit">Turn On Reminders</button></div>
+  </form>
+  <p class="problem" role="alert" style="color:var(--overdue);font-weight:600" hidden></p>
+</section>
 {% if qr %}
 <section class="panel" id="pair">
-  <h2>Pair a Phone</h2>
-  <p class="meta">In the app, tap Scan Code and point it at this square. It works once, until {{ expires }}.</p>
+  <h2>Scan This Code</h2>
+  <p class="meta">In the Android app, tap Scan Code and point it at this square. It works once, until {{ expires }}.</p>
   <div style="background:#fff;padding:14px;border-radius:12px;width:min(260px,100%);margin:14px 0">{{ qr|safe }}</div>
   <p>No camera? Enter the address <code>{{ typed_address }}</code> and the code <code style="font-size:1.15em">{{ code }}</code> in the app.</p>
 </section>
@@ -2558,7 +2631,7 @@ PHONES = r"""{% extends 'base.html' %}
   <div class="row">
     <div>
       <div class="name">{{ d.name }}</div>
-      <div class="meta">Reminders for {{ 'everyone' if d.remind == '*' else (d.remind or 'cards with no owner') }} · last checked in {{ d.seen }}</div>
+      <div class="meta">{{ 'Web app' if d.push else 'Android app' }} · reminders for {{ 'everyone' if d.remind == '*' else (d.remind or 'cards with no owner') }} · last checked in {{ d.seen }}</div>
       {% if d.quiet %}<div class="meta">This phone hasn't checked in for {{ quiet_days }} days, so its reminders go to ntfy until it does.</div>{% endif %}
     </div>
     <div class="actions">
@@ -2571,10 +2644,10 @@ PHONES = r"""{% extends 'base.html' %}
   </div>
 </section>
 {% else %}
-{% if not qr %}<div class="panel empty"><p class="meta">No phones paired yet.</p></div>{% endif %}
+{% if not qr %}<div class="panel empty"><p class="meta">No phones set up yet.</p></div>{% endif %}
 {% endfor %}
 <form method="post" action="{{ url_for('phone_pair') }}" class="panel form">
-  <h2>{{ 'Pair Another Phone' if devices or qr else 'Pair a Phone' }}</h2>
+  <h2>Pair an Android Phone</h2>
   <label>Show reminders for
     <select name="remind">
       <option value="*">Everyone</option>
@@ -2598,7 +2671,7 @@ PHONES = r"""{% extends 'base.html' %}
 </form>
 <form method="post" action="{{ url_for('phone_via_save') }}" class="panel form">
   <h2>How Phone Reminders Arrive</h2>
-  <p class="meta">Email and other alerts are not affected. If the app is chosen but no phone has checked in lately, ntfy is used instead.</p>
+  <p class="meta">Email and other alerts are not affected. Phone app means the Android app or the iPhone web app. If a reminder can't reach either, ntfy is used instead.</p>
   {% for p in people %}
   <label>{{ p.name }}
     <select name="via_{{ p.id }}">{% for key, text in via_names %}<option value="{{ key }}" {{ 'selected' if p.phone_via == key }}>{{ text }}</option>{% endfor %}</select>
@@ -2611,6 +2684,140 @@ PHONES = r"""{% extends 'base.html' %}
 </form>
 </div>
 {% endblock %}
+"""
+
+REMIND = r"""{% extends 'base.html' %}
+{% from 'macros.html' import cardface %}
+{% block title %}{{ c.nickname }} · Credit-KeepAlive{% endblock %}
+{% block content %}
+<section class="panel" style="max-width:460px;margin:0 auto;display:grid;gap:14px">
+  {{ cardface(c) }}
+  <div>
+    <h1>{{ c.nickname }}</h1>
+    <p class="meta" style="margin:0 0 10px">{{ [c.issuer, ('•• ' ~ c.last4) if c.last4 else '', c.owner]|select|join(' · ') }}</p>
+    <span class="status s-{{ c.status }}">{{ c.label }}</span>
+  </div>
+  {% if c.auto %}
+  <p style="margin:0">Is its recurring charge still running? If it has stopped, turn Auto-charge off.</p>
+  <a class="btn primary" style="text-align:center;padding:14px" href="{{ url_for('card_edit', card_id=c.id) }}">Edit Card</a>
+  <a class="ghost" style="text-align:center;padding:12px" href="{{ url_for('index') }}">Still Running</a>
+  {% else %}
+  <form method="post" action="{{ url_for('used', card_id=c.id) }}"><button class="primary" style="width:100%;padding:14px;justify-content:center;text-align:center" type="submit">Mark Used Today</button></form>
+  <form method="post" action="{{ url_for('used', card_id=c.id) }}" class="actions">
+    <input type="date" name="used_on" aria-label="Day it was used" value="{{ c.last_used or today }}" max="{{ today }}" style="flex:1">
+    <button class="ghost" type="submit">Used That Day</button>
+  </form>
+  <a class="meta" href="{{ url_for('index') }}">All Cards</a>
+  {% endif %}
+</section>
+{% endblock %}
+"""
+
+SERVICE_WORKER = r"""// Shows reminders, and a plain page when the server can't be reached. Card pages are never stored on the phone.
+const OFFLINE = '<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark">' +
+  '<title>Credit-KeepAlive</title><body style="font:17px/1.5 system-ui;max-width:26em;margin:20vh auto;padding:0 24px">' +
+  "<h1>Can't reach your server</h1><p>Check your connection and try again. Nothing was lost.</p>" +
+  '<p><a href="" style="font-weight:600">Try Again</a></p>';
+self.addEventListener('install', () => self.skipWaiting());
+self.addEventListener('activate', e => e.waitUntil(self.clients.claim()));
+self.addEventListener('fetch', e => {
+  if (e.request.mode !== 'navigate' || e.request.method !== 'GET') return;
+  e.respondWith(fetch(e.request).catch(() => new Response(OFFLINE, { status: 503, headers: { 'Content-Type': 'text/html; charset=utf-8' } })));
+});
+self.addEventListener('push', e => {
+  let m = {};
+  try { m = e.data.json(); } catch (_) {}
+  // Every push must show something, or the phone withdraws permission.
+  const jobs = [self.registration.showNotification(m.title || 'Credit-KeepAlive', {
+    body: m.body || 'A card needs your attention.', tag: m.tag, icon: '/app-icon-192.png', data: { url: m.url || '/' } })];
+  if (self.navigator.setAppBadge) jobs.push(self.navigator.setAppBadge(m.due || 0).catch(() => {}));
+  e.waitUntil(Promise.all(jobs));
+});
+self.addEventListener('notificationclick', e => {
+  e.notification.close();
+  const url = new URL((e.notification.data || {}).url || '/', self.location.origin);
+  if (url.origin !== self.location.origin) return;
+  e.waitUntil((async () => {
+    const open = (await self.clients.matchAll({ type: 'window', includeUncontrolled: true }))[0];
+    if (open) {
+      try { await open.focus(); return await open.navigate(url.href); } catch (_) {}
+    }
+    return self.clients.openWindow(url.href);
+  })());
+});
+"""
+
+WEB_APP_JS = r"""// Reminders for the Home Screen web app. Runs on every page while logged in.
+(function () {
+  'use strict';
+  var box = document.getElementById('this-phone');
+  var installed = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+  var apple = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  function show(id) { if (box) box.querySelectorAll('[data-state]').forEach(function (el) { el.hidden = el.dataset.state !== id; }); }
+  function note(text) { var el = box && box.querySelector('.problem'); if (el) { el.textContent = text; el.hidden = !text; } }
+  function remember(k, v) { try { if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) {} }
+  function recall(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+  function post(body) {
+    return fetch('/phones/web', { method: 'POST', credentials: 'same-origin', body: JSON.stringify(body),
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': document.querySelector('meta[name=csrf]').content } })
+      .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) {
+        if (!r.ok) throw new Error(j.error || 'The server refused it (' + r.status + '). Reload the page and try again.');
+        return j; }); });
+  }
+  function bytes(text) {
+    var raw = atob(text.replace(/-/g, '+').replace(/_/g, '/')), out = new Uint8Array(raw.length);
+    for (var i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+    return out;
+  }
+  if (!window.isSecureContext) return show('needs-https');
+  if (!('serviceWorker' in navigator)) return show('unsupported');
+  navigator.serviceWorker.register('/sw.js').catch(function () {});
+  // An iPhone offers push only to an app opened from the Home Screen.
+  if (!('PushManager' in window) || !('Notification' in window)) return show(apple && !installed ? 'add-to-home' : 'unsupported');
+
+  navigator.serviceWorker.ready.then(function (reg) {
+    // The cards are on screen now, so clear reminders that were already seen or handled on another phone.
+    var due = document.body.dataset.due;
+    if (due !== undefined && installed) {
+      if (navigator.setAppBadge) navigator.setAppBadge(+due).catch(function () {});
+      if (reg.getNotifications) reg.getNotifications().then(function (l) { l.forEach(function (n) { n.close(); }); }).catch(function () {});
+    }
+    return reg.pushManager.getSubscription().then(function (sub) {
+      var had = recall('ck-push');
+      if (!sub || Notification.permission !== 'granted') {
+        if (box) show(Notification.permission === 'denied' ? 'denied' : 'off');
+        return;
+      }
+      if (box && recall('ck-push-key') && recall('ck-push-key') !== box.dataset.key) {
+        // The server was set up again with a new key, so the old subscription can't be used.
+        return sub.unsubscribe().then(function () { show('off'); });
+      }
+      return post({ subscription: sub.toJSON(), old: had || undefined }).then(function (r) {
+        if (r.known) { remember('ck-push', sub.endpoint); show('on'); return; }
+        remember('ck-push', null);  // removed on the Phones page
+        return sub.unsubscribe().then(function () { show('off'); });
+      });
+    });
+  }).catch(function (e) { if (box) { show('off'); note(e.message); } });
+
+  if (!box) return;
+  box.querySelector('form').addEventListener('submit', function (ev) {
+    ev.preventDefault();
+    var form = ev.target, button = form.querySelector('button');
+    button.disabled = true; note('');
+    // Asked first and directly from the tap: an iPhone ignores the question otherwise.
+    Promise.resolve(Notification.requestPermission()).then(function (answer) {
+      if (answer !== 'granted') { show(answer === 'denied' ? 'denied' : 'off'); return; }
+      return navigator.serviceWorker.ready.then(function (reg) {
+        return reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: bytes(box.dataset.key) });
+      }).then(function (sub) {
+        var name = /iPhone/.test(navigator.userAgent) ? 'iPhone' : apple ? 'iPad' : /Android/.test(navigator.userAgent) ? 'Android web app' : 'Computer browser';
+        return post({ subscription: sub.toJSON(), remind: form.remind.value, name: form.phone.value.trim() || name, switch_via: form.switch_via.checked })
+          .then(function () { remember('ck-push', sub.endpoint); remember('ck-push-key', box.dataset.key); location.reload(); });
+      });
+    }).catch(function (e) { note(e.message || 'That did not work. Try again.'); }).then(function () { button.disabled = false; });
+  });
+})();
 """
 
 HISTORY = r"""{% extends 'base.html' %}
@@ -3327,6 +3534,7 @@ TEMPLATES = {
     "card_pictures.html": CARD_PICTURES,
     "people.html": PEOPLE,
     "phones.html": PHONES,
+    "remind.html": REMIND,
     "history.html": HISTORY,
     "settings.html": SETTINGS,
     "card_settings.html": CARD_SETTINGS,
@@ -3378,7 +3586,9 @@ LAST4_RE = re.compile(r"^\d{0,4}$")
 MIN_PASSWORD = 12  # for new passwords; one set earlier keeps working
 
 # Reachable without login. used_link is guarded by its secret token instead.
-PUBLIC_ENDPOINTS = {"login", "setup", "used_link", "used_test_link", "healthz", "static"}
+PUBLIC_ENDPOINTS = {"login", "setup", "used_link", "used_test_link", "healthz", "static",
+                    # the web app's name, icon and scripts: the same for everyone, nothing private in them
+                    "web_manifest", "app_icon", "service_worker", "web_app_js"}
 API_PREFIX = "/api/v1/"  # the Android app: guarded by each phone's own key instead of the login (see _api_auth)
 
 
@@ -3594,7 +3804,7 @@ def _look_menu():
 
 
 def _render(template, **ctx):
-    html = render_template(template, css=CSS, look_css=look_css(), look_attr=look_attr(), **ctx)
+    html = render_template(template, css=CSS, look_css=look_css(), look_attr=look_attr(), csrf_value=csrf_token(), **ctx)
     hidden = f'<input type="hidden" name="csrf_token" value="{csrf_token()}">'
     return _FORM_RE.sub(lambda m_: m_.group(1) + hidden, html)
 
@@ -5785,7 +5995,7 @@ def person_topic(person_id):
 
 
 # ------------------------------------------------------------- Android app
-VIA_NAMES = (("ntfy", "ntfy"), ("app", "Android app"), ("both", "Both"))
+VIA_NAMES = (("ntfy", "ntfy"), ("app", "Phone app"), ("both", "Both"))
 PAIR_MINUTES = 10
 PAIR_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no 0/O or 1/I, which are easy to mix up
 
@@ -5838,9 +6048,9 @@ def _render_phones(**extra):
     conn.close()
     for d in rows:
         d["seen"] = (d["last_seen"] or "never").replace("T", " ")
-        d["quiet"] = (d["last_seen"] or "")[:10] < (today - timedelta(days=DEVICE_QUIET_DAYS)).isoformat()
+        d["quiet"] = not d["push"] and (d["last_seen"] or "")[:10] < (today - timedelta(days=DEVICE_QUIET_DAYS)).isoformat()
     ctx = dict(devices=rows, people=people_rows(), home=home, public=public, qr=None, via_names=VIA_NAMES,
-               no_owner_via=get_setting("no_owner_via"), quiet_days=DEVICE_QUIET_DAYS)
+               push_public=webpush.public_key(push_key()), no_owner_via=get_setting("no_owner_via"), quiet_days=DEVICE_QUIET_DAYS)
     ctx.update(extra)
     return _render("phones.html", page="phones", **ctx)
 
@@ -5905,6 +6115,15 @@ def phone_via_save():
 
 @app.post("/phones/<int:device_id>/test")
 def phone_test(device_id):
+    conn = db()
+    phone = conn.execute("SELECT * FROM devices WHERE id=?", (device_id,)).fetchone()
+    conn.close()
+    if phone is None:
+        abort(404)
+    if phone["push"]:
+        flash(push_to(phone, "Test reminder", "Reminders from Credit-KeepAlive reach this phone.", "/")
+              or "Test sent. It should show on the phone within a few seconds.")
+        return redirect(url_for("phones_page"))
     queue_notice(device_id, None, "test")
     flash("Test waiting. It shows on the phone at its next check, within about 15 minutes, or at once when the app is opened.")
     return redirect(url_for("phones_page"))
@@ -5923,6 +6142,87 @@ def phone_remove(device_id):
     remove_device(device_id)
     flash("Phone removed. It can no longer see or change cards.")
     return redirect(url_for("phones_page"))
+
+
+# -- Home Screen web app (iPhone, and any browser with Web Push)
+APP_ICON = os.path.join(os.path.dirname(os.path.abspath(__file__)), "app-icon.png")
+
+
+@app.get("/manifest.webmanifest")
+def web_manifest():
+    icons = [{"src": f"/app-icon-{n}.png", "sizes": f"{n}x{n}", "type": "image/png"} for n in (192, 512)]
+    resp = jsonify(id="/", name="Credit-KeepAlive", short_name="KeepAlive", start_url="/", scope="/", display="standalone",
+                   background_color="#eef1f6", theme_color="#eef1f6", icons=icons)
+    resp.mimetype = "application/manifest+json"
+    return resp
+
+
+@app.get("/app-icon-<int:size>.png")
+def app_icon(size):
+    if size not in (180, 192, 512):
+        abort(404)
+    from PIL import Image
+    out = io.BytesIO()
+    Image.open(APP_ICON).resize((size, size), Image.LANCZOS).save(out, "PNG")
+    return Response(out.getvalue(), mimetype="image/png")
+
+
+@app.get("/sw.js")
+def service_worker():
+    return Response(SERVICE_WORKER, mimetype="text/javascript")
+
+
+@app.get("/web-app.js")
+def web_app_js():
+    return Response(WEB_APP_JS, mimetype="text/javascript")
+
+
+@app.get("/remind/<int:card_id>")
+def remind_page(card_id):
+    """Where a reminder opens. iPhone reminders can't have a Mark Used button, so this page is one big one."""
+    conn = db()
+    row = conn.execute("SELECT * FROM cards WHERE id=?", (card_id,)).fetchone()
+    conn.close()
+    if row is None:
+        flash("That card was deleted.")
+        return redirect(url_for("index"))
+    return _render("remind.html", page="dashboard", c=card_view(row, image_map()), today=date.today().isoformat())
+
+
+@app.post("/phones/web")
+def phone_web():
+    """The web app on a phone turns its reminders on, or checks that they still work (sent each time it opens).
+
+    A check never adds a phone: one removed on the Phones page must stay removed.
+    """
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        abort(400)
+    sub = webpush.clean_subscription(data.get("subscription"))
+    if sub is None:
+        return jsonify(error="This browser's push service isn't supported."), 400
+    old = data.get("old") if isinstance(data.get("old"), str) else sub["endpoint"]
+    ident = lambda endpoint: "web:" + _sha(endpoint)  # never matches an Android key, which is a bare hash
+    now = datetime.now().isoformat(timespec="minutes")
+    remind = data.get("remind")
+    if remind is not None and (not isinstance(remind, str) or remind != "*"
+                               and remind.lower() not in {p["name"].lower() for p in people_rows()}):
+        abort(400)
+    conn = db()
+    row = conn.execute("SELECT * FROM devices WHERE key_hash IN (?,?) ORDER BY key_hash=? DESC",
+                       (ident(sub["endpoint"]), ident(old), ident(sub["endpoint"]))).fetchone()
+    if row is not None:
+        conn.execute("UPDATE devices SET key_hash=?, push=?, last_seen=?, remind=? WHERE id=?",
+                     (ident(sub["endpoint"]), json.dumps(sub), now, remind or row["remind"], row["id"]))
+    elif remind is not None:
+        name = data.get("name")
+        conn.execute("INSERT INTO devices(name, key_hash, remind, created_at, last_seen, push) VALUES(?,?,?,?,?,?)",
+                     ((name if isinstance(name, str) else "").strip()[:60] or "Web app", ident(sub["endpoint"]), remind, now, now, json.dumps(sub)))
+    conn.commit()
+    conn.close()
+    if remind is not None and data.get("switch_via"):
+        switch_to_app(remind)
+    return jsonify(known=row is not None or remind is not None)
 
 
 # -- the API itself. Every reply is JSON; errors are {"error": "text to show"}.
@@ -5977,6 +6277,16 @@ def _text(data, key, limit):
     return value.strip()[:limit] if isinstance(value, str) else ""
 
 
+def switch_to_app(remind):
+    """Use the phone app instead of ntfy for the reminders this phone shows. People set to Both stay that way."""
+    conn = db()
+    conn.execute("UPDATE people SET phone_via='app' WHERE phone_via='ntfy' AND (?='*' OR name=? COLLATE NOCASE)", (remind, remind))
+    conn.commit()
+    conn.close()
+    if remind == "*" and get_setting("no_owner_via") == "ntfy":
+        set_setting("no_owner_via", "app")
+
+
 @app.post(API_PREFIX + "pair")
 def api_pair():
     ip = client_ip()
@@ -5995,15 +6305,10 @@ def api_pair():
     now = datetime.now().isoformat(timespec="minutes")
     device_id = conn.execute("INSERT INTO devices(name, key_hash, remind, created_at, last_seen) VALUES(?,?,?,?,?)",
                              (_text(data, "name", 60) or "Android phone", _sha(key), row["remind"], now, now)).lastrowid
-    if row["switch_via"]:
-        if row["remind"] == "*":
-            conn.execute("UPDATE people SET phone_via='app' WHERE phone_via='ntfy'")
-        else:
-            conn.execute("UPDATE people SET phone_via='app' WHERE phone_via='ntfy' AND name=? COLLATE NOCASE", (row["remind"],))
     conn.commit()
     conn.close()
-    if row["switch_via"] and row["remind"] == "*" and get_setting("no_owner_via") == "ntfy":
-        set_setting("no_owner_via", "app")
+    if row["switch_via"]:
+        switch_to_app(row["remind"])
     return jsonify(device_id=device_id, key=key, addresses=phone_addresses())
 
 
@@ -6059,7 +6364,7 @@ def _api_notices():
             gone.append((n["id"],))
         elif n["kind"] == "check":
             out.append({"id": n["id"], "kind": "check", "card_id": v["id"], "title": f"Check auto-charge: {v['nickname']}",
-                        "text": "Is its recurring charge still running? If it has stopped, turn Auto-charge off."})
+                        "text": CHECK_ASK})
         else:
             out.append({"id": n["id"], "kind": "use", "card_id": v["id"], "title": f"Use {v['nickname']}", "text": card_line(v)})
     if gone:

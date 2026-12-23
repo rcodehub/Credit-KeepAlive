@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths:
       - "app.py"
+      - "webpush.py"
+      - "app-icon.png"
       - "ntfy_accounts.py"
       - "gunicorn.conf.py"
       - "Dockerfile"

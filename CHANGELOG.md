@@ -19,7 +19,9 @@ What Credit-KeepAlive can do now, grouped by area. The daily entries below have 
 
 - Android app: see, add, edit and mark cards as used from a phone, with its own reminders and a Mark Used button. It doesn't need ntfy. Pair a phone on the new Phones page. Save Addresses there updates phones that are already paired, and Change Address in the app covers a phone that can't reach the old one.
 - Messages such as "Saved" stay at the bottom of the window until closed, so they can't be scrolled out of view.
-- Choose ntfy, the Android app or both for each person. If a phone stops checking in for 3 days, its reminders go back to ntfy.
+- iPhone web app: add Credit-KeepAlive to the Home Screen and it opens like an app and shows reminders without ntfy. Set it up on the Phones page. Needs an https address and iOS 16.4 or later.
+- Phone-sized screens: a smaller header that scrolls away, and no zooming in when you tap a box.
+- Choose ntfy, the phone app or both for each person. If a phone stops checking in for 3 days, its reminders go back to ntfy.
 - Safer to open to the internet:
   - Password lockouts can't be dodged with faked or changing addresses, and guesses spread over many addresses are paused. The home network and paired phones aren't affected.
   - Strangers can't send large uploads or hold connections open to freeze the app.
