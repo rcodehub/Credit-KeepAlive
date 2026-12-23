@@ -79,6 +79,27 @@ log in again on each phone.
 - **Backup and restore** (Settings): Download backup saves every card, setting, card picture and the phone server's logins to one zip. Restore replaces everything from a backup zip. The zip holds logins and secrets, so store it privately. Restart the phone server after a restore.
 - **Theme**: the Theme button in the top bar sets the colour theme, light or dark, corner rounding, font, shadows and page width.
 
+## Opening it to the internet
+
+- Use a reverse proxy or tunnel with https. Don't forward port 8686 or 2586 on your router.
+- Set `TRUST_PROXY` to `1`, so a stranger's wrong passwords lock out the stranger and not you.
+- Use a long password. For more protection, put a login page such as Cloudflare Access in front, and let only `/api/v1/` and `/used/` through it.
+- If every phone uses the Android app, there's no need to publish port 2586 at all.
+
+## Android app
+
+The app is an alternative to ntfy for Android phones (Android 8 or later). It shows every card, marks cards as used, and shows its own reminders.
+
+1. Install the APK on the phone. Android asks you to allow installs from the app you opened it with.
+2. On the web, open **Phones**, check the home and public addresses, and press **Create Pairing Code**.
+3. In the app, tap **Scan Code**.
+
+The app tries the home address first, then the public one. The public address must use https. Uses marked without a connection are kept on the phone and sent later. The app checks for reminders about every 15 minutes, and Android may delay that while the phone sleeps. **Allow Background Checks** in the app's Settings helps.
+
+If the public address is behind a login page such as Cloudflare Access, let `/api/v1/` through it. Each phone has its own key, and removing the phone on the Phones page ends its access at once.
+
+The source and build steps are in [android](android/README.md).
+
 ## Security
 
 - Keep the app on your home network, or behind a reverse proxy with HTTPS.

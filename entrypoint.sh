@@ -27,6 +27,10 @@ else
   echo "The phone server address is not set yet, so instant iPhone push is off. Set Phone address in Settings, then restart the container." >&2
 fi
 
+# Behind a proxy, count each visitor by their own address. Otherwise one stranger's failed logins
+# would block every phone, because they all arrive from the proxy.
+case "${TRUST_PROXY:-}" in 1|true|yes) export NTFY_BEHIND_PROXY=true ;; esac
+
 trap 'kill $(jobs -p) 2>/dev/null' TERM INT
 
 # The ntfy account tool only works once the server has created its auth file, which happens on
@@ -47,7 +51,7 @@ kill "$first_start" 2>/dev/null
 wait "$first_start" 2>/dev/null
 
 ntfy serve &
-gunicorn --workers 1 --threads 4 --bind 0.0.0.0:8080 app:app &
+gunicorn --workers 1 --threads 16 --bind 0.0.0.0:8080 app:app &
 
 wait -n
 status=$?

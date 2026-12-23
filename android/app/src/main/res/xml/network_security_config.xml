@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Plain http is needed for home addresses such as http://192.168.1.50:8686. Android can't limit it to
+     private addresses here, so Api.kt refuses http for anything that isn't on a home network. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

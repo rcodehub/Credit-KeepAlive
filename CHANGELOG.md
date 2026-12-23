@@ -15,6 +15,18 @@ What Credit-KeepAlive can do now, grouped by area. The daily entries below have 
 - **Security:** CSRF protection on every form, security headers, login lockout per address, a rate limit on Mark Used, a Secure cookie over HTTPS, no caching of pages with card details, and a password change signs out other browsers. Pictures from private network addresses are refused.
 - **Reliability:** The phone server starts reliably on first run. Every page shows its version (date, run number and commit). deploy.bat copies the files it needs.
 
+### 2026-12-23
+
+- Android app: see, add, edit and mark cards as used from a phone, with its own reminders and a Mark Used button. It doesn't need ntfy. Pair a phone on the new Phones page.
+- Choose ntfy, the Android app or both for each person. If a phone stops checking in for 3 days, its reminders go back to ntfy.
+- Safer to open to the internet:
+  - Password lockouts can't be dodged with faked or changing addresses, and guesses spread over many addresses are paused. The home network and paired phones aren't affected.
+  - Strangers can't send large uploads or hold connections open to freeze the app.
+  - The first password can only be set from the home network. New passwords need 12 characters.
+  - The login cookie is https-only when opened over https, and shared caches are told not to keep card pictures.
+  - With TRUST_PROXY on, the phone server also counts each visitor separately.
+- Fixed: Fixed due date was ignored when ticked while adding a card. It only worked from Edit Card.
+
 ### 2026-12-21
 
 - Fixed a start-up failure after reinstalling from the template with existing data: ntfy refused to start with "if upstream-base-url is set, base-url must also be set". The phone address is now read from Settings at start-up, and instant iPhone push is only turned on when an address is known.

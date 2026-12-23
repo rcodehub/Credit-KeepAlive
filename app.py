@@ -7,6 +7,8 @@ other alerts. Each person can have their own alerts and be turned off.
 """
 import calendar
 import csv
+import hashlib
+import hmac
 import random
 from collections import Counter
 import io
@@ -34,8 +36,10 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 import apprise
 import ntfy_accounts as ntfy_acct
 from apscheduler.schedulers.background import BackgroundScheduler
-from flask import (Flask, Response, abort, flash, redirect, render_template, request,
+import segno
+from flask import (Flask, Response, abort, flash, g, jsonify, redirect, render_template, request,
                    after_this_request, send_file, send_from_directory, session, url_for)
+from flask.sessions import SecureCookieSessionInterface
 from jinja2 import DictLoader
 from werkzeug.security import check_password_hash, generate_password_hash
 import ipaddress
@@ -79,6 +83,10 @@ DEFAULTS = {
     # Addresses for the phone app and the Mark used links. Blank = found automatically.
     "phone_address": "",
     "app_address": "",
+    # Android app: the addresses it tries, and how reminders for cards with no owner reach phones (ntfy, app or both).
+    "app_home_address": "",
+    "app_public_address": "",
+    "no_owner_via": "ntfy",
     # Appearance (see the Appearance section of Settings)
     "look_mode": "auto",
     "look_theme": "default",
@@ -285,6 +293,36 @@ def init_db():
         conn.execute("ALTER TABLE usage_log ADD COLUMN source TEXT NOT NULL DEFAULT 'dashboard'")
     if "logged_at" not in uc:
         conn.execute("ALTER TABLE usage_log ADD COLUMN logged_at TEXT")
+    if "request_id" not in uc:
+        # Set by the Android app, so a use sent twice after a lost connection is logged once.
+        conn.execute("ALTER TABLE usage_log ADD COLUMN request_id TEXT")
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS usage_request ON usage_log(request_id) WHERE request_id IS NOT NULL")
+    if "phone_via" not in _columns(conn, "people"):
+        conn.execute("ALTER TABLE people ADD COLUMN phone_via TEXT NOT NULL DEFAULT 'ntfy'")
+    # Phones with the Android app. Only a hash of each phone's key is kept.
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS devices (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            key_hash TEXT NOT NULL UNIQUE,
+            remind TEXT NOT NULL DEFAULT '*',
+            created_at TEXT NOT NULL,
+            last_seen TEXT
+        );
+        CREATE TABLE IF NOT EXISTS pair_codes (
+            code_hash TEXT PRIMARY KEY,
+            remind TEXT NOT NULL DEFAULT '*',
+            switch_via INTEGER NOT NULL DEFAULT 0,
+            expires REAL NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS notices (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            device_id INTEGER NOT NULL,
+            card_id INTEGER,
+            kind TEXT NOT NULL,
+            created_on TEXT NOT NULL
+        );
+    """)
     # Every existing owner becomes a person (enabled, no alerts yet).
     conn.execute(
         "INSERT OR IGNORE INTO people(name) SELECT DISTINCT owner FROM cards WHERE TRIM(owner) != ''"
@@ -1141,6 +1179,7 @@ def grouped_views(filter_name, views):
 def mark_used(card_id, used_on, source="dashboard"):
     conn = db()
     conn.execute("UPDATE cards SET last_used=?, last_notified=NULL WHERE id=?", (used_on, card_id))
+    conn.execute("DELETE FROM notices WHERE card_id=? AND kind='use'", (card_id,))
     conn.execute(
         "INSERT INTO usage_log(card_id, used_on, source, logged_at) VALUES(?,?,?,?)",
         (card_id, used_on, source, datetime.now().isoformat(timespec="minutes")),
@@ -1429,6 +1468,33 @@ def send_test(ntfy, appr, label):
     return ok_all, text
 
 
+PHONE_VIA = ("ntfy", "app", "both")
+DEVICE_QUIET_DAYS = 3
+
+
+def phones_for(owner, today=None):
+    """Ids of the Android phones that show this owner's reminders and checked in lately.
+
+    A phone that was lost, wiped or uninstalled stops counting after DEVICE_QUIET_DAYS, so its
+    owner's reminders go back to ntfy instead of silently disappearing.
+    """
+    oldest = ((today or date.today()) - timedelta(days=DEVICE_QUIET_DAYS)).isoformat()
+    conn = db()
+    rows = conn.execute("SELECT id, remind FROM devices WHERE last_seen >= ?", (oldest,)).fetchall()
+    conn.close()
+    return [r["id"] for r in rows if r["remind"] == "*" or r["remind"].lower() == owner_key(owner)]
+
+
+def queue_notice(device_id, card_id, kind):
+    """Leave a reminder for a phone to collect. A newer one replaces an older one that is still waiting."""
+    conn = db()
+    conn.execute("DELETE FROM notices WHERE device_id=? AND card_id IS ? AND kind=?", (device_id, card_id, kind))
+    conn.execute("INSERT INTO notices(device_id, card_id, kind, created_on) VALUES(?,?,?,?)",
+                 (device_id, card_id, kind, date.today().isoformat()))
+    conn.commit()
+    conn.close()
+
+
 def run_check(force=False):
     """Route every due card to its owner's alerts, or to the default alerts.
 
@@ -1474,11 +1540,19 @@ def run_check(force=False):
     household = (get_setting("ntfy_url").strip(), get_setting("notify_urls"), "Default alerts")
     own_topics = topic_mode() == "person"
     routes = {}  # key -> (route, [cards])
+    in_app = {}  # card id -> its card, for cards whose reminder is waiting for the Android app
     for v in due:
         p = people.get(v["owner"].lower()) if v["owner"] else None
         if p is not None and not p["enabled"]:
             summary["skipped"] += 1
             continue
+        via = p["phone_via"] if p is not None else get_setting("no_owner_via")
+        phones = phones_for(v["owner"], today) if via in ("app", "both") else []
+        for device_id in phones:
+            queue_notice(device_id, v["id"], v["notice"])
+        if phones:
+            in_app[v["id"]] = v
+        no_ntfy = bool(phones) and via == "app"
         if p is not None and own_topics and (p["ntfy_url"].strip() or p["apprise_urls"].strip()):
             key = f"person:{p['id']}"
             # Without their own topic, phone alerts fall back to the household topic.
@@ -1490,13 +1564,17 @@ def run_check(force=False):
         else:
             key = "household"
             route = household
+        if no_ntfy:
+            key, route = key + ":app", ("", route[1], route[2])
         if not route[0] and not route[1].strip():
-            summary["skipped"] += 1
+            if v["id"] not in in_app:
+                summary["skipped"] += 1
             continue
         routes.setdefault(key, (route, []))[1].append(v)
 
-    sent_ids = []
-    check_ids = []
+    summary["sent"] = len(in_app)
+    sent_ids = [i for i, v in in_app.items() if v["notice"] != "check"]
+    check_ids = [i for i, v in in_app.items() if v["notice"] == "check"]
     for (ntfy, appr, label), cards in routes.values():
         res = deliver(ntfy, appr, cards, label)
         if res is None:
@@ -1504,11 +1582,11 @@ def run_check(force=False):
             continue
         ok, msg = res
         if ok:
-            summary["sent"] += len(cards)
+            summary["sent"] += sum(1 for c in cards if c["id"] not in in_app)
             sent_ids += [c["id"] for c in cards if c.get("notice") != "check"]
             check_ids += [c["id"] for c in cards if c.get("notice") == "check"]
         else:
-            summary["failed"] += len(cards)
+            summary["failed"] += sum(1 for c in cards if c["id"] not in in_app)
             print(f"[notify] {msg}", flush=True)
 
     if sent_ids or check_ids:
@@ -1883,6 +1961,7 @@ BASE = r"""<!doctype html>
     <a href="{{ url_for('index') }}" class="{{ 'on' if page == 'dashboard' }}">Cards</a>
     <a href="{{ url_for('overview_page') }}" class="{{ 'on' if page == 'overview' }}">Overview</a>
     <a href="{{ url_for('people_page') }}" class="{{ 'on' if page == 'people' }}">People</a>
+    <a href="{{ url_for('phones_page') }}" class="{{ 'on' if page == 'phones' }}">Phones</a>
     <a href="{{ url_for('history_page') }}" class="{{ 'on' if page == 'history' }}">History</a>
     <a href="{{ url_for('card_settings_page') }}" class="{{ 'on' if page == 'card_settings' }}">Card Settings</a>
     <a href="{{ url_for('settings_page') }}" class="{{ 'on' if page == 'settings' }}">Settings</a>
@@ -1949,7 +2028,7 @@ BASE = r"""<!doctype html>
 {% with messages = get_flashed_messages() %}{% for m in messages %}<div class="toast">{{ m }}</div>{% endfor %}{% endwith %}
 {% block content %}{% endblock %}
 </main>
-<footer class="wrap meta" style="padding:18px 0 28px;text-align:center">Credit-KeepAlive version {{ app_version }}</footer>
+<footer class="wrap meta" style="padding:18px 0 28px;text-align:center">Credit-KeepAlive{% if app_version %} version {{ app_version }}{% endif %}</footer>
 <script>
 (function () {
   var panel = document.querySelector('.theme-panel form');
@@ -2451,6 +2530,83 @@ PEOPLE = r"""{% extends 'base.html' %}
 {% endblock %}
 """
 
+PHONES = r"""{% extends 'base.html' %}
+{% block title %}Phones · Credit-KeepAlive{% endblock %}
+{% block content %}
+<div class="hero">
+  <div>
+    <h1>Phones</h1>
+    <p class="meta">Phones with the Credit-KeepAlive Android app. The app shows its own reminders, so a phone that has it doesn't need ntfy.
+    Every paired phone can see and change all cards.</p>
+  </div>
+</div>
+<div class="stack">
+{% if qr %}
+<section class="panel" id="pair">
+  <h2>Pair a Phone</h2>
+  <p class="meta">In the app, tap Scan Code and point it at this square. It works once, until {{ expires }}.</p>
+  <div style="background:#fff;padding:14px;border-radius:12px;width:min(260px,100%);margin:14px 0">{{ qr|safe }}</div>
+  <p>No camera? Enter the address <code>{{ typed_address }}</code> and the code <code style="font-size:1.15em">{{ code }}</code> in the app.</p>
+</section>
+{% endif %}
+{% for d in devices %}
+<section class="panel">
+  <div class="row">
+    <div>
+      <div class="name">{{ d.name }}</div>
+      <div class="meta">Reminders for {{ 'everyone' if d.remind == '*' else (d.remind or 'cards with no owner') }} · last checked in {{ d.seen }}</div>
+      {% if d.quiet %}<div class="meta">This phone hasn't checked in for {{ quiet_days }} days, so its reminders go to ntfy until it does.</div>{% endif %}
+    </div>
+    <div class="actions">
+      <form method="post" action="{{ url_for('phone_test', device_id=d.id) }}"><button class="ghost small" type="submit">Send Test</button></form>
+      <form method="post" action="{{ url_for('phone_remove', device_id=d.id) }}"
+            onsubmit='return confirm({{ ("Remove " ~ d.name ~ "? It loses access at once.")|tojson }});'>
+        <button class="danger" type="submit">Remove</button>
+      </form>
+    </div>
+  </div>
+</section>
+{% else %}
+{% if not qr %}<div class="panel empty"><p class="meta">No phones paired yet.</p></div>{% endif %}
+{% endfor %}
+<form method="post" action="{{ url_for('phone_pair') }}" class="panel form">
+  <h2>{{ 'Pair Another Phone' if devices or qr else 'Pair a Phone' }}</h2>
+  <label>Show reminders for
+    <select name="remind">
+      <option value="*">Everyone</option>
+      {% for p in people %}<option value="{{ p.name }}">{{ p.name }}</option>{% endfor %}
+    </select>
+  </label>
+  <label class="check"><input type="checkbox" name="switch_via" value="1" checked> Use the app instead of ntfy for these reminders</label>
+  <div class="two">
+    <label>Home address
+      <input name="home" value="{{ home }}" placeholder="http://192.168.1.50:8686">
+      <span class="meta">Tried first. Works on your own network.</span>
+    </label>
+    <label>Public address
+      <input name="public" value="{{ public }}" placeholder="https://keepalive.example.com">
+      <span class="meta">Used away from home. Must start with https. Leave blank if there isn't one.</span>
+    </label>
+  </div>
+  <div class="actions"><button class="primary" type="submit">Create Pairing Code</button></div>
+</form>
+<form method="post" action="{{ url_for('phone_via_save') }}" class="panel form">
+  <h2>How Phone Reminders Arrive</h2>
+  <p class="meta">Email and other alerts are not affected. If the app is chosen but no phone has checked in lately, ntfy is used instead.</p>
+  {% for p in people %}
+  <label>{{ p.name }}
+    <select name="via_{{ p.id }}">{% for key, text in via_names %}<option value="{{ key }}" {{ 'selected' if p.phone_via == key }}>{{ text }}</option>{% endfor %}</select>
+  </label>
+  {% endfor %}
+  <label>Cards with no owner
+    <select name="via_none">{% for key, text in via_names %}<option value="{{ key }}" {{ 'selected' if no_owner_via == key }}>{{ text }}</option>{% endfor %}</select>
+  </label>
+  <div class="actions"><button class="primary small" type="submit">Save</button></div>
+</form>
+</div>
+{% endblock %}
+"""
+
 HISTORY = r"""{% extends 'base.html' %}
 {% block title %}History · Credit-KeepAlive{% endblock %}
 {% block content %}
@@ -2482,7 +2638,7 @@ HISTORY = r"""{% extends 'base.html' %}
       <tr>
         <td>{{ e.used_on }}</td>
         <td>{{ e.nickname }}</td>
-        <td>{{ 'Notification link' if e.source == 'link' else 'Dashboard' }}</td>
+        <td>{{ {'link': 'Notification link', 'app': 'Android app'}.get(e.source, 'Dashboard') }}</td>
         <td class="meta">{{ (e.logged_at or '').replace('T', ' ') }}</td>
         <td>
           <form method="post" action="{{ url_for('delete_entry', entry_id=e.id) }}"
@@ -2506,6 +2662,7 @@ SETTINGS = r"""{% extends 'base.html' %}
 <div class="page-head">
   <h1>Settings</h1>
   <p class="meta">Reminders, phone alerts and your login. Card-related settings are on <a href="{{ url_for('card_settings_page') }}">Card Settings</a>.</p>
+  {% if proxy_unset %}<p class="panel" style="margin-top:12px"><b>Set TRUST_PROXY to 1 in the container's settings.</b> You opened this page through a proxy, and without that setting every visitor looks like one address, so a stranger's wrong passwords can lock you out.</p>{% endif %}
 </div>
 
 <div class="split">
@@ -3163,6 +3320,7 @@ TEMPLATES = {
     "card_import.html": CARD_IMPORT,
     "card_pictures.html": CARD_PICTURES,
     "people.html": PEOPLE,
+    "phones.html": PHONES,
     "history.html": HISTORY,
     "settings.html": SETTINGS,
     "card_settings.html": CARD_SETTINGS,
@@ -3188,41 +3346,87 @@ app.secret_key = get_setting("secret_key")
 app.config.update(
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE="Lax",
-    SESSION_COOKIE_SECURE=os.environ.get("BASE_URL", "").lower().startswith("https://"),
     PERMANENT_SESSION_LIFETIME=timedelta(days=30),
     MAX_CONTENT_LENGTH=RESTORE_MAX_BYTES,
 )
 
+
+def over_https():
+    """True when the visitor's browser used https, here or at the proxy in front.
+
+    A visitor who fakes the header only changes their own reply, so it needs no trust setting."""
+    return request.is_secure or request.headers.get("X-Forwarded-Proto", "").split(",")[0].strip().lower() == "https"
+
+
+class _SessionInterface(SecureCookieSessionInterface):
+    """The same app is opened over http at home and https from outside. Over https the login cookie is marked
+    Secure, so a browser never sends it over plain http."""
+
+    def get_cookie_secure(self, app_):
+        return over_https()
+
+
+app.session_interface = _SessionInterface()
+
 LAST4_RE = re.compile(r"^\d{0,4}$")
-MIN_PASSWORD = 8
+MIN_PASSWORD = 12  # for new passwords; one set earlier keeps working
 
 # Reachable without login. used_link is guarded by its secret token instead.
 PUBLIC_ENDPOINTS = {"login", "setup", "used_link", "used_test_link", "healthz", "static"}
+API_PREFIX = "/api/v1/"  # the Android app: guarded by each phone's own key instead of the login (see _api_auth)
+
+
+def is_api():
+    return request.path.startswith(API_PREFIX)
+
+# https://www.cloudflare.com/ips/ : proxies to look past when finding the visitor's own address.
+CLOUDFLARE = [ipaddress.ip_network(n) for n in (
+    "173.245.48.0/20", "103.21.244.0/22", "103.22.200.0/22", "103.31.4.0/22", "141.101.64.0/18", "108.162.192.0/18",
+    "190.93.240.0/20", "188.114.96.0/20", "197.234.240.0/22", "198.41.128.0/17", "162.158.0.0/15", "104.16.0.0/13",
+    "104.24.0.0/14", "172.64.0.0/13", "131.0.72.0/22", "2400:cb00::/32", "2606:4700::/32", "2803:f800::/32",
+    "2405:b500::/32", "2405:8100::/32", "2a06:98c0::/29", "2c0f:f248::/32")]
+
+
+def _ip(text):
+    try:
+        ip = ipaddress.ip_address((text or "").strip())
+    except ValueError:
+        return None
+    return getattr(ip, "ipv4_mapped", None) or ip
+
+
+def visitor_ip():
+    """The visitor's address as the proxies in front report it, or the connection's own address.
+
+    Each proxy adds the address it saw to the END of X-Forwarded-For. Everything before that is whatever the
+    visitor sent and can be faked, so this reads from the end, past our own and Cloudflare's proxies.
+    CF-Connecting-IP is not used: a proxy other than Cloudflare passes on a faked one unchanged.
+    """
+    peer = _ip(request.remote_addr)
+    if peer is None or not peer.is_private:
+        return peer  # not from a proxy on this network, so its headers mean nothing
+    chain = [_ip(x) for x in ",".join(request.headers.getlist("X-Forwarded-For")).split(",") if x.strip()]
+    for ip in reversed(chain):
+        if ip is None:
+            break
+        if not ip.is_private and not any(ip in net for net in CLOUDFLARE if net.version == ip.version):
+            return ip
+    return chain[-1] if chain and chain[-1] is not None else peer
+
 
 def client_ip():
-    """The address to count failures against.
+    """What to count failures against. Forwarded addresses are used only when TRUST_PROXY=1, because without a
+    proxy anyone can send that header. An IPv6 visitor owns a whole /64, so the network is counted, not the address."""
+    ip = visitor_ip() if TRUST_PROXY else _ip(request.remote_addr)
+    if ip is None:
+        return "?"
+    return str(ipaddress.ip_network((ip, 64), strict=False)) if ip.version == 6 else str(ip)
 
-    Forwarded headers are believed only when TRUST_PROXY=1 is set (a reverse proxy or Cloudflare Tunnel
-    is in front of the app) AND the connection itself comes from a private address. Otherwise anyone can
-    send a fake X-Forwarded-For header and get a fresh count on every guess, so the real connection
-    address is used.
-    """
-    peer = request.remote_addr or "?"
-    if not TRUST_PROXY:
-        return peer
-    try:
-        private = ipaddress.ip_address(peer).is_private or ipaddress.ip_address(peer).is_loopback
-    except ValueError:
-        private = False
-    if private:
-        for header in ("CF-Connecting-IP", "X-Forwarded-For"):
-            value = (request.headers.get(header) or "").split(",")[0].strip()
-            try:
-                ipaddress.ip_address(value)
-                return value
-            except ValueError:
-                continue
-    return peer
+
+def from_outside():
+    """True when the visitor is on the internet rather than the home network."""
+    ip = visitor_ip()
+    return ip is not None and not (ip.is_private or ip in ipaddress.ip_network("100.64.0.0/10") if ip.version == 4 else ip.is_private)
 
 
 class Brake:
@@ -3239,6 +3443,11 @@ class Brake:
         return count >= self.limit
 
     def fail(self, key):
+        if len(self.data) >= 10000:  # a flood of addresses must not fill the memory
+            now = time.time()
+            self.data = {k: v for k, v in self.data.items() if now - v[1] < self.window}
+            while len(self.data) >= 10000:
+                self.data.pop(next(iter(self.data)))
         count, first = self.data.get(key, (0, time.time()))
         self.data[key] = (count + 1, first)
 
@@ -3248,14 +3457,22 @@ class Brake:
 
 _login_brake = Brake(limit=5, window=300)       # wrong passwords: 5 minutes
 _link_brake = Brake(limit=10, window=600)       # wrong Mark used tokens: 10 in 10 minutes
+_pair_brake = Brake(limit=10, window=600)       # wrong pairing codes or phone keys: 10 in 10 minutes
+
+
+# Guesses spread over many addresses: after 50 wrong passwords from the internet, outside logins pause for
+# 15 minutes. The home network, browsers already signed in and paired phones are not affected.
+_outside_brake = Brake(limit=50, window=900)
 
 
 def _locked(ip):
-    return _login_brake.blocked(ip)
+    return _login_brake.blocked(ip) or (from_outside() and _outside_brake.blocked("all"))
 
 
 def _record_failure(ip):
     _login_brake.fail(ip)
+    if from_outside():
+        _outside_brake.fail("all")
 
 
 def _safe_next(target):
@@ -3280,9 +3497,37 @@ CSRF_EXEMPT = {"used_link", "used_test_link"}
 _FORM_RE = re.compile(r'(<form\b[^>]*\bmethod=["\']post["\'][^>]*>)', re.I)
 
 
+SIGNED_OUT_MAX_BYTES = 16 * 1024      # a login form or pairing code; nothing a stranger sends needs more
+API_MAX_BYTES = 256 * 1024
+
+
+def signed_in():
+    return bool(session.get("auth")) and session.get("epoch") == get_setting("session_epoch")
+
+
+@app.before_request
+def _body_limits():
+    """Must stay the first check: later ones read the form, and reading is what the limit is for.
+
+    max_content_length also stops an upload that doesn't say how big it is."""
+    known = signed_in()
+    if is_api():
+        limit = API_MAX_BYTES
+    elif not known:
+        limit = SIGNED_OUT_MAX_BYTES
+    else:
+        limit = RESTORE_MAX_BYTES if request.path == "/settings/restore" else OTHER_MAX_BYTES
+    request.max_content_length = limit
+    sock = request.environ.get("gunicorn.socket")
+    if sock is not None and not known:
+        sock.settimeout(10)  # a stranger who stops sending halfway can't hold on to a worker thread
+    if (request.content_length or 0) > limit:
+        abort(413)
+
+
 @app.before_request
 def check_csrf():
-    if request.method != "POST" or request.endpoint in CSRF_EXEMPT or request.endpoint is None:
+    if request.method != "POST" or request.endpoint in CSRF_EXEMPT or request.endpoint is None or is_api():
         return None
     sent = request.form.get("csrf_token") or request.headers.get("X-CSRF-Token") or ""
     expected = session.get("csrf") or ""
@@ -3296,8 +3541,14 @@ def security_headers(resp):
     resp.headers.setdefault("X-Frame-Options", "DENY")
     resp.headers.setdefault("X-Content-Type-Options", "nosniff")
     resp.headers.setdefault("Referrer-Policy", "same-origin")
-    if resp.mimetype == "text/html":
-        resp.headers["Cache-Control"] = "no-store"  # pages show card and alert details, and the phone logins
+    # Nothing here is for a shared cache such as Cloudflare's, which keeps picture files unless told not to.
+    pictures = request.endpoint in ("card_image", "api_image")
+    resp.headers["Cache-Control"] = "private, no-cache" if pictures else "private, no-store"
+    resp.headers["X-Robots-Tag"] = "noindex, nofollow"
+    if over_https():
+        resp.headers.setdefault("Strict-Transport-Security", "max-age=15552000")
+    if resp.status_code == 413:
+        resp.headers["Connection"] = "close"  # don't read the rest of an upload that was refused
     resp.headers.setdefault("Content-Security-Policy",
                             "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
                             "script-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'self'; "
@@ -3307,7 +3558,7 @@ def security_headers(resp):
 
 @app.before_request
 def gate():
-    if request.endpoint in PUBLIC_ENDPOINTS:
+    if request.endpoint in PUBLIC_ENDPOINTS or is_api():
         return None
     if not get_setting("password_hash"):
         return redirect(url_for("setup"))
@@ -3325,7 +3576,7 @@ APP_VERSION = os.environ.get("APP_VERSION", "dev").strip() or "dev"
 @app.context_processor
 def _app_version():
     """Shown in the footer. The build sets it (see the Dockerfile); a local run shows 'dev'."""
-    return {"app_version": APP_VERSION}
+    return {"app_version": APP_VERSION if session.get("auth") else None}
 
 
 @app.context_processor
@@ -3347,6 +3598,8 @@ def _render(template, **ctx):
 def setup():
     if get_setting("password_hash"):
         return redirect(url_for("login"))
+    if from_outside():  # otherwise the first stranger to find a new server could claim it
+        abort(403, description="Set the first password from your home network, at the server's own address.")
     if request.method == "POST":
         pw, conf = request.form.get("password", ""), request.form.get("confirm", "")
         if len(pw) < MIN_PASSWORD:
@@ -3355,6 +3608,7 @@ def setup():
             flash("Passwords did not match.")
         else:
             set_setting("password_hash", generate_password_hash(pw))
+            session.clear()
             session.permanent = True
             session["auth"] = True
             session["epoch"] = get_setting("session_epoch")
@@ -3375,6 +3629,7 @@ def login():
             flash("Too many attempts. Wait a few minutes and try again.")
         elif check_password_hash(get_setting("password_hash"), request.form.get("password", "")):
             _login_brake.clear(ip)
+            session.clear()
             session.permanent = True
             session["auth"] = True
             session["epoch"] = get_setting("session_epoch")
@@ -3520,6 +3775,58 @@ def _catalog_and_image(v):
             flash(err)
 
 
+def insert_card(v):
+    """Save a new card and plan its first due date. Returns its id."""
+    conn = db()
+    card_id = conn.execute(
+        "INSERT INTO cards(nickname, issuer, owner, last4, theme, interval_days, notes, active, exact_day, "
+        "last_used, auto_charge, auto_checked_on) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+        (v["nickname"], v["issuer"], v["owner"], v["last4"], v["theme"],
+         v["interval_days"], v["notes"], v["active"], v["exact_day"], v["last_used"] or None, v["auto_charge"],
+         date.today().isoformat() if v["auto_charge"] else None),
+    ).lastrowid
+    plan_saved_card(conn, card_id)
+    conn.commit()
+    conn.close()
+    return card_id
+
+
+def update_card(card_id, v):
+    """Save changes to a card, and plan its due date again when something that affects it changed."""
+    conn = db()
+    prev = conn.execute("SELECT interval_days, active, exact_day, last_used, auto_charge FROM cards WHERE id=?", (card_id,)).fetchone()
+    new_used = v["last_used"] or None
+    conn.execute(
+        "UPDATE cards SET nickname=?, issuer=?, owner=?, last4=?, theme=?, interval_days=?, "
+        "notes=?, active=?, exact_day=?, last_used=?, auto_charge=? WHERE id=?",
+        (v["nickname"], v["issuer"], v["owner"], v["last4"], v["theme"],
+         v["interval_days"], v["notes"], v["active"], v["exact_day"], new_used, v["auto_charge"], card_id),
+    )
+    if prev is not None and bool(prev["auto_charge"]) != bool(v["auto_charge"]):
+        # Turning auto-charge on starts its check-in clock; turning it off clears it.
+        conn.execute("UPDATE cards SET auto_checked_on=? WHERE id=?",
+                     (date.today().isoformat() if v["auto_charge"] else None, card_id))
+    if prev is not None and prev["last_used"] != new_used:
+        conn.execute("UPDATE cards SET last_notified=NULL WHERE id=?", (card_id,))
+    if (prev is None or prev["interval_days"] != v["interval_days"]
+            or bool(prev["exact_day"]) != bool(v["exact_day"])
+            or prev["last_used"] != new_used
+            or bool(prev["auto_charge"]) != bool(v["auto_charge"])
+            or (not prev["active"] and v["active"])):
+        plan_saved_card(conn, card_id)
+    conn.commit()
+    conn.close()
+
+
+def delete_card_rows(card_id):
+    conn = db()
+    conn.execute("DELETE FROM usage_log WHERE card_id=?", (card_id,))
+    conn.execute("DELETE FROM notices WHERE card_id=?", (card_id,))
+    conn.execute("DELETE FROM cards WHERE id=?", (card_id,))
+    conn.commit()
+    conn.close()
+
+
 @app.route("/cards/new", methods=["GET", "POST"])
 def card_new():
     if request.method == "POST":
@@ -3529,17 +3836,7 @@ def card_new():
             return _render_card_form(v, editing=False, card_id=None)
         ensure_person(v["owner"])
         _catalog_and_image(v)
-        conn = db()
-        conn.execute(
-            "INSERT INTO cards(nickname, issuer, owner, last4, theme, interval_days, notes, active, last_used, "
-            "auto_charge, auto_checked_on) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-            (v["nickname"], v["issuer"], v["owner"], v["last4"], v["theme"],
-             v["interval_days"], v["notes"], v["active"], v["last_used"] or None, v["auto_charge"],
-             date.today().isoformat() if v["auto_charge"] else None),
-        )
-        plan_saved_card(conn, conn.execute("SELECT last_insert_rowid()").fetchone()[0])
-        conn.commit()
-        conn.close()
+        insert_card(v)
         flash(f"Added {v['nickname']}.")
         return redirect(url_for("index"))
     return _render_card_form(_blank(request.args.get("owner", "").strip()), editing=False, card_id=None)
@@ -3559,29 +3856,7 @@ def card_edit(card_id):
             return _render_card_form(v, editing=True, card_id=card_id)
         ensure_person(v["owner"])
         _catalog_and_image(v)
-        conn = db()
-        prev = conn.execute("SELECT interval_days, active, exact_day, last_used, auto_charge FROM cards WHERE id=?", (card_id,)).fetchone()
-        new_used = v["last_used"] or None
-        conn.execute(
-            "UPDATE cards SET nickname=?, issuer=?, owner=?, last4=?, theme=?, interval_days=?, "
-            "notes=?, active=?, exact_day=?, last_used=?, auto_charge=? WHERE id=?",
-            (v["nickname"], v["issuer"], v["owner"], v["last4"], v["theme"],
-             v["interval_days"], v["notes"], v["active"], v["exact_day"], new_used, v["auto_charge"], card_id),
-        )
-        if prev is not None and bool(prev["auto_charge"]) != bool(v["auto_charge"]):
-            # Turning auto-charge on starts its check-in clock; turning it off clears it.
-            conn.execute("UPDATE cards SET auto_checked_on=? WHERE id=?",
-                         (date.today().isoformat() if v["auto_charge"] else None, card_id))
-        if prev is not None and prev["last_used"] != new_used:
-            conn.execute("UPDATE cards SET last_notified=NULL WHERE id=?", (card_id,))
-        if (prev is None or prev["interval_days"] != v["interval_days"]
-                or bool(prev["exact_day"]) != bool(v["exact_day"])
-                or prev["last_used"] != new_used
-                or bool(prev["auto_charge"]) != bool(v["auto_charge"])
-                or (not prev["active"] and v["active"])):
-            plan_saved_card(conn, card_id)
-        conn.commit()
-        conn.close()
+        update_card(card_id, v)
         flash("Saved.")
         return redirect(url_for("index"))
     v = {
@@ -3595,11 +3870,7 @@ def card_edit(card_id):
 
 @app.post("/cards/<int:card_id>/delete")
 def card_delete(card_id):
-    conn = db()
-    conn.execute("DELETE FROM usage_log WHERE card_id=?", (card_id,))
-    conn.execute("DELETE FROM cards WHERE id=?", (card_id,))
-    conn.commit()
-    conn.close()
+    delete_card_rows(card_id)
     flash("Card deleted.")
     return redirect(url_for("index"))
 
@@ -4601,8 +4872,8 @@ def history_page():
                    entries=entries, filter_name=filter_name)
 
 
-@app.post("/history/<int:entry_id>/delete")
-def delete_entry(entry_id):
+def undo_entry(entry_id):
+    """Remove one logged use and recalculate the card's last-used date. Returns False if it was already gone."""
     conn = db()
     row = conn.execute("SELECT card_id FROM usage_log WHERE id=?", (entry_id,)).fetchone()
     if row:
@@ -4612,8 +4883,14 @@ def delete_entry(entry_id):
         conn.execute("UPDATE cards SET last_used=?, last_notified=NULL WHERE id=?", (latest, cid))
         plan_saved_card(conn, cid)
         conn.commit()
-        flash("Entry removed and the last-used date recalculated.")
     conn.close()
+    return row is not None
+
+
+@app.post("/history/<int:entry_id>/delete")
+def delete_entry(entry_id):
+    if undo_entry(entry_id):
+        flash("Entry removed and the last-used date recalculated.")
     return redirect(request.referrer or url_for("history_page"))
 
 
@@ -5009,13 +5286,6 @@ def card_settings_save():
 
 
 # -- backup and restore
-@app.before_request
-def _form_size_limit():
-    """Every form is capped at OTHER_MAX_BYTES. Only a backup restore may be larger."""
-    if request.path != "/settings/restore" and (request.content_length or 0) > OTHER_MAX_BYTES:
-        abort(413)
-
-
 def _snapshot(src_path, dst_path):
     """Copies a SQLite file with SQLite's own backup, so a copy taken while the app runs is consistent."""
     src = sqlite3.connect(src_path)
@@ -5234,6 +5504,7 @@ def settings_page():
         guess_is_name=host_is_name(), app_saved=get_setting("app_address"), app_now=app_address(),
         address_warnings=address_problems(phone_server(), app_address()),
         topic_mode=topic_mode(),
+        proxy_unset=not TRUST_PROXY and bool(request.headers.get("X-Forwarded-For")),
         ntfy={"up": phone_server_ready(), "builtin": builtin,
               "topic": topic_from(topic) if builtin else ""},
         ntfy_logins=ntfy_logins(), look_themes=appearance_themes(),
@@ -5505,6 +5776,444 @@ def person_topic(person_id):
     conn.close()
     flash("Created a phone topic. Subscribe to it in the ntfy app on their phone.")
     return redirect(url_for("people_page"))
+
+
+# ------------------------------------------------------------- Android app
+VIA_NAMES = (("ntfy", "ntfy"), ("app", "Android app"), ("both", "Both"))
+PAIR_MINUTES = 10
+PAIR_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no 0/O or 1/I, which are easy to mix up
+
+
+def _sha(text):
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def is_private_host(host):
+    """True for addresses on a home network, where plain http is normal."""
+    host = (host or "").lower()
+    try:
+        ip = ipaddress.ip_address(host)
+        return ip.is_private or ip.is_loopback or ip in ipaddress.ip_network("100.64.0.0/10")
+    except ValueError:
+        return bool(host) and ("." not in host or host.endswith((".local", ".lan", ".home", ".internal", ".home.arpa")))
+
+
+def clean_address(raw):
+    """A typed web address as scheme://host[:port], or None if it isn't one."""
+    raw = (raw or "").strip().rstrip("/")
+    try:
+        p = urlparse(raw)
+        port = f":{p.port}" if p.port else ""
+    except ValueError:
+        return None
+    if p.scheme not in ("http", "https") or not p.hostname or p.path or p.query or p.fragment or p.username:
+        return None
+    host = f"[{p.hostname}]" if ":" in p.hostname else p.hostname
+    return f"{p.scheme}://{host}{port}"
+
+
+def phone_addresses():
+    """The addresses the Android app tries, home first."""
+    return [a for a in (get_setting("app_home_address"), get_setting("app_public_address")) if a]
+
+
+def _render_phones(**extra):
+    home, public = get_setting("app_home_address"), get_setting("app_public_address")
+    for known in (seen_address(), app_address()):  # first visit: fill in what is already known
+        if not known:
+            continue
+        if is_private_host(urlparse(known).hostname):
+            home = home or known
+        elif known.startswith("https://"):
+            public = public or known
+    today = date.today()
+    conn = db()
+    rows = [dict(r) for r in conn.execute("SELECT * FROM devices ORDER BY name COLLATE NOCASE, id")]
+    conn.close()
+    for d in rows:
+        d["seen"] = (d["last_seen"] or "never").replace("T", " ")
+        d["quiet"] = (d["last_seen"] or "")[:10] < (today - timedelta(days=DEVICE_QUIET_DAYS)).isoformat()
+    ctx = dict(devices=rows, people=people_rows(), home=home, public=public, qr=None, via_names=VIA_NAMES,
+               no_owner_via=get_setting("no_owner_via"), quiet_days=DEVICE_QUIET_DAYS)
+    ctx.update(extra)
+    return _render("phones.html", page="phones", **ctx)
+
+
+@app.get("/phones")
+def phones_page():
+    return _render_phones()
+
+
+@app.post("/phones/pair")
+def phone_pair():
+    f = request.form
+    home_raw, public_raw = f.get("home", "").strip(), f.get("public", "").strip()
+    home, public = clean_address(home_raw), clean_address(public_raw)
+    problem = None
+    if (home_raw and not home) or (public_raw and not public):
+        problem = "Enter each address like http://192.168.1.50:8686 or https://keepalive.example.com, with nothing after it."
+    elif not home and not public:
+        problem = "Enter at least one address."
+    elif home and home.startswith("http://") and not is_private_host(urlparse(home).hostname):
+        problem = "The home address must be on your own network, or start with https."
+    elif public and not public.startswith("https://"):
+        problem = "The public address must start with https, so card details and the phone's key are encrypted."
+    if problem:
+        flash(problem)
+        return _render_phones(home=home_raw, public=public_raw)
+    remind = f.get("remind", "*").strip()
+    if remind != "*" and remind.lower() not in {p["name"].lower() for p in people_rows()}:
+        abort(400)
+    set_setting("app_home_address", home or "")
+    set_setting("app_public_address", public or "")
+    code = "".join(secrets.choice(PAIR_ALPHABET) for _ in range(8))
+    conn = db()
+    conn.execute("DELETE FROM pair_codes WHERE expires < ?", (time.time(),))
+    conn.execute("INSERT INTO pair_codes(code_hash, remind, switch_via, expires) VALUES(?,?,?,?)",
+                 (_sha(code), remind, 1 if f.get("switch_via") else 0, time.time() + PAIR_MINUTES * 60))
+    conn.commit()
+    conn.close()
+    link = "creditkeepalive://pair?code=" + code + "".join("&a=" + quote(a, safe="") for a in phone_addresses())
+    qr = segno.make(link, error="m").svg_inline(scale=5, border=2, dark="#000", light="#fff", omitsize=True)
+    return _render_phones(qr=qr, code=f"{code[:4]}-{code[4:]}", typed_address=phone_addresses()[0],
+                          expires=(datetime.now() + timedelta(minutes=PAIR_MINUTES)).strftime("%I:%M %p").lstrip("0"))
+
+
+@app.post("/phones/via")
+def phone_via_save():
+    conn = db()
+    for p in people_rows():
+        via = request.form.get(f"via_{p['id']}")
+        if via in PHONE_VIA:
+            conn.execute("UPDATE people SET phone_via=? WHERE id=?", (via, p["id"]))
+    conn.commit()
+    conn.close()
+    if request.form.get("via_none") in PHONE_VIA:
+        set_setting("no_owner_via", request.form["via_none"])
+    flash("Saved how phone reminders arrive.")
+    return redirect(url_for("phones_page"))
+
+
+@app.post("/phones/<int:device_id>/test")
+def phone_test(device_id):
+    queue_notice(device_id, None, "test")
+    flash("Test waiting. It shows on the phone at its next check, within about 15 minutes, or at once when the app is opened.")
+    return redirect(url_for("phones_page"))
+
+
+def remove_device(device_id):
+    conn = db()
+    conn.execute("DELETE FROM notices WHERE device_id=?", (device_id,))
+    conn.execute("DELETE FROM devices WHERE id=?", (device_id,))
+    conn.commit()
+    conn.close()
+
+
+@app.post("/phones/<int:device_id>/remove")
+def phone_remove(device_id):
+    remove_device(device_id)
+    flash("Phone removed. It can no longer see or change cards.")
+    return redirect(url_for("phones_page"))
+
+
+# -- the API itself. Every reply is JSON; errors are {"error": "text to show"}.
+class ApiError(Exception):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status, self.message = status, message
+
+
+@app.errorhandler(ApiError)
+def _api_error(e):
+    return jsonify(error=e.message), e.status
+
+
+API_OPEN = {"api_pair", "api_hello"}
+
+
+@app.before_request
+def _api_auth():
+    """Each phone sends its own key. Removing the phone on the Phones page makes that key useless."""
+    if not is_api() or request.endpoint in API_OPEN or request.endpoint is None:
+        return None
+    ip = client_ip()
+    scheme, _, key = request.headers.get("Authorization", "").partition(" ")
+    conn = db()
+    row = conn.execute("SELECT * FROM devices WHERE key_hash=?", (_sha(key.strip()),)).fetchone() \
+        if scheme.lower() == "bearer" and key.strip() else None
+    if row is None:
+        # Checked after the key, so a stranger's failures can't lock out a paired phone sharing their address.
+        conn.close()
+        if _pair_brake.blocked(ip):
+            raise ApiError(429, "Too many failed attempts. Wait a few minutes.")
+        _pair_brake.fail(ip)
+        raise ApiError(401, "This phone is not paired any more. Pair it again from the Phones page.")
+    conn.execute("UPDATE devices SET last_seen=? WHERE id=?",
+                 (datetime.now().isoformat(timespec="minutes"), row["id"]))
+    conn.commit()
+    conn.close()
+    g.device = row
+    return None
+
+
+def _body():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        raise ApiError(400, "The request was not understood. Update the app.")
+    return data
+
+
+def _text(data, key, limit):
+    value = data.get(key)
+    return value.strip()[:limit] if isinstance(value, str) else ""
+
+
+@app.post(API_PREFIX + "pair")
+def api_pair():
+    ip = client_ip()
+    if _pair_brake.blocked(ip):
+        raise ApiError(429, "Too many failed attempts. Wait a few minutes.")
+    data = _body()
+    code = re.sub(r"[^A-Z0-9]", "", _text(data, "code", 40).upper())
+    conn = db()
+    row = conn.execute("SELECT * FROM pair_codes WHERE code_hash=? AND expires >= ?", (_sha(code), time.time())).fetchone()
+    # The delete decides who gets the code, so two phones can't both use it.
+    if row is None or conn.execute("DELETE FROM pair_codes WHERE code_hash=?", (row["code_hash"],)).rowcount != 1:
+        conn.close()
+        _pair_brake.fail(ip)
+        raise ApiError(403, "That code is wrong or has expired. Create a new one on the Phones page.")
+    key = secrets.token_urlsafe(32)
+    now = datetime.now().isoformat(timespec="minutes")
+    device_id = conn.execute("INSERT INTO devices(name, key_hash, remind, created_at, last_seen) VALUES(?,?,?,?,?)",
+                             (_text(data, "name", 60) or "Android phone", _sha(key), row["remind"], now, now)).lastrowid
+    if row["switch_via"]:
+        if row["remind"] == "*":
+            conn.execute("UPDATE people SET phone_via='app' WHERE phone_via='ntfy'")
+        else:
+            conn.execute("UPDATE people SET phone_via='app' WHERE phone_via='ntfy' AND name=? COLLATE NOCASE", (row["remind"],))
+    conn.commit()
+    conn.close()
+    if row["switch_via"] and row["remind"] == "*" and get_setting("no_owner_via") == "ntfy":
+        set_setting("no_owner_via", "app")
+    return jsonify(device_id=device_id, key=key, addresses=phone_addresses())
+
+
+@app.get(API_PREFIX + "hello")
+def api_hello():
+    """Lets a phone check it reached this server before it sends its key.
+
+    A home address such as 192.168.1.50 can belong to someone else's device on another network. Only this
+    server knows the hash of the phone's key, so only it can give the right answer.
+    """
+    nonce = request.args.get("nonce", "")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{16,64}", nonce):
+        raise ApiError(400, "Bad request.")
+    conn = db()
+    row = conn.execute("SELECT key_hash FROM devices WHERE id=?", (request.args.get("device", type=int),)).fetchone()
+    conn.close()
+    # A removed phone gets a clear answer, so the app can say it needs pairing instead of "can't connect".
+    proof = hmac.new(row["key_hash"].encode(), nonce.encode(), hashlib.sha256).hexdigest() if row else None
+    return jsonify(app="credit-keepalive", paired=row is not None, proof=proof)
+
+
+def _api_card(row, images):
+    v = card_view(row, images)
+    v["exact_day"], v["auto_charge"] = bool(row["exact_day"]), bool(row["auto_charge"])
+    v["image"] = v["image"].rsplit("/card-images/", 1)[-1] if v["image"] else None
+    v["generic_image"] = bool(v.pop("art_only"))
+    return v
+
+
+def _api_one(card_id):
+    conn = db()
+    row = conn.execute("SELECT * FROM cards WHERE id=?", (card_id,)).fetchone()
+    conn.close()
+    if row is None:
+        raise ApiError(404, "That card was deleted.")
+    return _api_card(row, image_map())
+
+
+def _api_notices():
+    """Reminders waiting for this phone. Ones for cards that are no longer due are dropped."""
+    conn = db()
+    rows = conn.execute("SELECT * FROM notices WHERE device_id=? ORDER BY id", (g.device["id"],)).fetchall()
+    cards = {r["id"]: card_view(r) for r in conn.execute("SELECT * FROM cards")}
+    out, gone = [], []
+    for n in rows:
+        if n["kind"] == "test":
+            out.append({"id": n["id"], "kind": "test", "card_id": None, "title": "Test reminder",
+                        "text": "Reminders from Credit-KeepAlive reach this phone."})
+            continue
+        v = cards.get(n["card_id"])
+        wanted = v and v["active"] and (v["auto"] if n["kind"] == "check" else not v["auto"] and v["days"] <= 0)
+        if not wanted:
+            gone.append((n["id"],))
+        elif n["kind"] == "check":
+            out.append({"id": n["id"], "kind": "check", "card_id": v["id"], "title": f"Check auto-charge: {v['nickname']}",
+                        "text": "Is its recurring charge still running? If it has stopped, turn Auto-charge off."})
+        else:
+            out.append({"id": n["id"], "kind": "use", "card_id": v["id"], "title": f"Use {v['nickname']}", "text": card_line(v)})
+    if gone:
+        conn.executemany("DELETE FROM notices WHERE id=?", gone)
+        conn.commit()
+    conn.close()
+    due = [i for i, v in cards.items() if v["active"] and not v["auto"] and v["days"] <= 0]
+    return out, due
+
+
+@app.get(API_PREFIX + "sync")
+def api_sync():
+    """Everything the app shows on its main screens, in one reply."""
+    images = image_map()
+    conn = db()
+    rows = conn.execute("SELECT * FROM cards").fetchall()
+    conn.close()
+    cards = sorted((_api_card(r, images) for r in rows),
+                   key=lambda v: (not v["active"], v["auto"], v["days"], v["nickname"].lower()))
+    notices, due = _api_notices()
+    return jsonify(cards=cards, notices=notices, due=due, people=[p["name"] for p in people_rows()],
+                   today=date.today().isoformat(), default_interval=int(get_setting("default_interval") or 45),
+                   addresses=phone_addresses(), version=APP_VERSION,
+                   device={"name": g.device["name"], "remind": g.device["remind"]})
+
+
+@app.get(API_PREFIX + "notices")
+def api_notices():
+    """The small reply the background check asks for."""
+    notices, due = _api_notices()
+    return jsonify(notices=notices, due=due, addresses=phone_addresses())
+
+
+@app.post(API_PREFIX + "notices/ack")
+def api_ack():
+    """The phone has shown these, so they are not sent again. Until then they stay waiting."""
+    ids = [i for i in _body().get("ids") or [] if isinstance(i, int)][:500]
+    conn = db()
+    conn.executemany("DELETE FROM notices WHERE id=? AND device_id=?", [(i, g.device["id"]) for i in ids])
+    conn.commit()
+    conn.close()
+    return jsonify(ok=True)
+
+
+@app.get(API_PREFIX + "catalog")
+def api_catalog():
+    return jsonify(issuers=list_issuers(), card_types=list_card_types(), themes=[k for k, _ in THEMES])
+
+
+def _api_values():
+    data = _body()
+    v = {k: _text(data, k, n) for k, n in (("issuer", 80), ("nickname", 80), ("owner", 80), ("last4", 20), ("notes", 2000))}
+    if not v["nickname"]:
+        raise ApiError(400, "Enter a card name.")
+    if not re.fullmatch(r"([0-9]{4})?", v["last4"]):
+        raise ApiError(400, "Enter exactly the last 4 digits, or leave them blank.")
+    interval = data.get("interval_days")
+    if not isinstance(interval, int) or isinstance(interval, bool) or not 1 <= interval <= 3650:
+        raise ApiError(400, "Days between uses must be a number from 1 to 3650.")
+    v["interval_days"] = interval
+    v["theme"] = data.get("theme") if data.get("theme") in THEME_KEYS else "graphite"
+    for k in ("active", "exact_day", "auto_charge"):
+        v[k] = 1 if data.get(k) is True else 0
+    v["last_used"] = _api_day(data.get("last_used")) if data.get("last_used") else ""
+    return v
+
+
+def _api_day(raw):
+    try:
+        day = date.fromisoformat(raw)
+    except (TypeError, ValueError):
+        raise ApiError(400, "That date is not valid.")
+    if day > date.today():
+        raise ApiError(400, "The date can't be in the future.")
+    return day.isoformat()
+
+
+@app.post(API_PREFIX + "cards")
+def api_card_new():
+    v = _api_values()
+    ensure_person(v["owner"])
+    ensure_card_type(v["issuer"], v["nickname"])
+    return jsonify(card=_api_one(insert_card(v))), 201
+
+
+@app.route(API_PREFIX + "cards/<int:card_id>", methods=["PUT", "DELETE"])
+def api_card(card_id):
+    _api_one(card_id)
+    if request.method == "DELETE":
+        delete_card_rows(card_id)
+        return jsonify(ok=True)
+    v = _api_values()
+    ensure_person(v["owner"])
+    ensure_card_type(v["issuer"], v["nickname"])
+    update_card(card_id, v)
+    return jsonify(card=_api_one(card_id))
+
+
+@app.post(API_PREFIX + "cards/<int:card_id>/used")
+def api_used(card_id):
+    """Log a use. The app may send one late (it was offline) or twice (the reply was lost):
+    request_id makes a repeat harmless, and an older date never replaces a newer last use."""
+    data = _body()
+    day = _api_day(data.get("used_on"))
+    request_id = _text(data, "request_id", 64)
+    if not request_id:
+        raise ApiError(400, "The request was not understood. Update the app.")
+    _api_one(card_id)
+    conn = db()
+    added = conn.execute("INSERT OR IGNORE INTO usage_log(card_id, used_on, source, logged_at, request_id) VALUES(?,?,?,?,?)",
+                         (card_id, day, "app", datetime.now().isoformat(timespec="minutes"), request_id)).rowcount
+    if added:
+        newer = conn.execute("UPDATE cards SET last_used=?, last_notified=NULL WHERE id=? AND (last_used IS NULL OR last_used < ?)",
+                             (day, card_id, day)).rowcount
+        if newer:
+            conn.execute("DELETE FROM notices WHERE card_id=? AND kind='use'", (card_id,))
+            plan_saved_card(conn, card_id)
+    conn.commit()
+    conn.close()
+    return jsonify(card=_api_one(card_id))
+
+
+@app.get(API_PREFIX + "history")
+def api_history():
+    card_id = request.args.get("card", type=int)
+    conn = db()
+    rows = conn.execute("SELECT u.id, u.card_id, u.used_on, u.source, u.logged_at, c.nickname, c.issuer, c.owner "
+                        "FROM usage_log u JOIN cards c ON c.id = u.card_id WHERE (? IS NULL OR u.card_id = ?) "
+                        "ORDER BY u.used_on DESC, u.id DESC LIMIT 200", (card_id, card_id)).fetchall()
+    conn.close()
+    return jsonify(entries=[dict(r) for r in rows])
+
+
+@app.delete(API_PREFIX + "history/<int:entry_id>")
+def api_history_undo(entry_id):
+    undo_entry(entry_id)
+    return jsonify(ok=True)
+
+
+@app.get(API_PREFIX + "images/<path:filename>")
+def api_image(filename):
+    return send_from_directory(CARD_IMG_DIR, filename)
+
+
+@app.route(API_PREFIX + "device", methods=["PUT", "DELETE"])
+def api_device():
+    if request.method == "DELETE":
+        remove_device(g.device["id"])
+        return jsonify(ok=True)
+    remind = _text(_body(), "remind", 80)
+    if remind != "*" and remind.lower() not in {p["name"].lower() for p in people_rows()}:
+        raise ApiError(400, "That person was removed.")
+    conn = db()
+    conn.execute("UPDATE devices SET remind=? WHERE id=?", (remind, g.device["id"]))
+    conn.commit()
+    conn.close()
+    return jsonify(ok=True)
+
+
+@app.post(API_PREFIX + "device/test")
+def api_device_test():
+    queue_notice(g.device["id"], None, "test")
+    return jsonify(ok=True)
 
 
 # --------------------------------------------------------------- scheduler

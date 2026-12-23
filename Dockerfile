@@ -26,7 +26,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt \
     && pip uninstall -y pip
 
-COPY app.py ntfy_accounts.py entrypoint.sh ./
+COPY app.py ntfy_accounts.py gunicorn.conf.py entrypoint.sh ./
 # Files saved on Windows can carry CRLF line endings, which break the shell script.
 RUN sed -i 's/\r$//' entrypoint.sh && chmod +x entrypoint.sh
 
