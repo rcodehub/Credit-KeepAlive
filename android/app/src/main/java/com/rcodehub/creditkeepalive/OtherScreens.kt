@@ -59,7 +59,7 @@ private fun Heading(text: String) = Text(text, Modifier.padding(top = 18.dp).sem
 
 @SuppressLint("BatteryLife") // installed directly, not through a store, and only when the user taps the button
 @Composable
-fun SettingsScreen(state: UiState, model: MainViewModel) {
+fun SettingsScreen(state: UiState, model: MainViewModel, changeAddress: () -> Unit) {
     val context = LocalContext.current
     var allowed by remember { mutableStateOf(true) }
     var unlimited by remember { mutableStateOf(true) }
@@ -100,6 +100,7 @@ fun SettingsScreen(state: UiState, model: MainViewModel) {
             Heading("Connection")
             Text(state.connectedTo?.takeIf { state.problem == null }?.let { "Connected to $it" } ?: state.problem ?: "Checking…", color = muted)
             Text("App ${BuildConfig.VERSION_NAME}" + if (state.serverVersion.isNotBlank()) ", server ${state.serverVersion}" else "", color = muted)
+            OutlinedButton(changeAddress, enabled = !state.busy) { Text("Change Address") }
             OutlinedButton({ leaving = true }, enabled = !state.busy, colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("Unpair This Phone") }
         }
     }
@@ -110,6 +111,24 @@ fun SettingsScreen(state: UiState, model: MainViewModel) {
         },
         confirmButton = { TextButton({ leaving = false; model.unpair() }) { Text("Unpair") } },
         dismissButton = { TextButton({ leaving = false }) { Text("Cancel") } })
+}
+
+@Composable
+fun AddressScreen(state: UiState, model: MainViewModel, snackbar: SnackbarHostState, back: () -> Unit) {
+    var address by rememberSaveable { mutableStateOf("") }
+    var problem by rememberSaveable { mutableStateOf<String?>(null) }
+    Scaffold(topBar = { BackBar("Change Address", back) }, snackbarHost = { SnackbarHost(snackbar) }) { pad ->
+        Column(Modifier.padding(pad).consumeWindowInsets(pad).imePadding().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Text("Enter where your server is now. The app checks that it's yours first. Your cards and pairing stay as they are.")
+            OutlinedTextField(address, { address = it; problem = null }, Modifier.fillMaxWidth(), label = { Text("Address") },
+                placeholder = { Text("keepalive.example.com") }, singleLine = true, isError = problem != null, supportingText = problem?.let { { Text(it) } },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false))
+            Button({ model.changeAddress(address) { problem = it; if (it == null) back() } }, Modifier.fillMaxWidth(), enabled = !state.busy && address.isNotBlank()) {
+                Text(if (state.busy) "Checking…" else "Use Address")
+            }
+            Text("This changes only this phone. To change every phone, use Save Addresses on the web's Phones page.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
 }
 
 private fun open(context: Context, intent: Intent): Boolean = try { context.startActivity(intent); true } catch (_: ActivityNotFoundException) { false }

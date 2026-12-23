@@ -74,7 +74,7 @@ fun StatusLabel(card: Card) {
 
 /** Why the cards may be old. */
 @Composable
-fun ProblemNote(state: UiState, model: MainViewModel) {
+fun ProblemNote(state: UiState, model: MainViewModel, changeAddress: () -> Unit) {
     if (state.problem == null) return
     Surface(color = MaterialTheme.colorScheme.surfaceContainerHighest, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 4.dp)) {
@@ -84,15 +84,16 @@ fun ProblemNote(state: UiState, model: MainViewModel) {
                 Text("Showing cards from ${at.format(DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT))}. You can still mark cards as used.",
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            TextButton(onClick = { if (state.removed) model.unpair() else model.refresh() }, modifier = Modifier.align(Alignment.End)) {
-                Text(if (state.removed) "Pair Again" else "Try Again")
+            Row(Modifier.align(Alignment.End)) {
+                if (!state.removed) TextButton(changeAddress) { Text("Change Address") }
+                TextButton({ if (state.removed) model.unpair() else model.refresh() }) { Text(if (state.removed) "Pair Again" else "Try Again") }
             }
         }
     }
 }
 
 @Composable
-fun CardsScreen(state: UiState, model: MainViewModel, open: (Int) -> Unit, add: () -> Unit) {
+fun CardsScreen(state: UiState, model: MainViewModel, open: (Int) -> Unit, add: () -> Unit, changeAddress: () -> Unit) {
     var filter by rememberSaveable { mutableStateOf("all") }
     val due = state.cards.count { it.isDue }
     val paused = state.cards.count { !it.active }
@@ -113,7 +114,7 @@ fun CardsScreen(state: UiState, model: MainViewModel, open: (Int) -> Unit, add: 
     ) { pad ->
         PullToRefreshBox(state.refreshing, { model.refresh() }, Modifier.padding(pad).fillMaxSize()) {
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp, 4.dp, 16.dp, 96.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                item(key = "note") { ProblemNote(state, model) }
+                item(key = "note") { ProblemNote(state, model, changeAddress) }
                 if (state.cards.isNotEmpty()) item(key = "filters") {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         for ((key, text) in listOf("all" to "All", "due" to "Due ($due)", "paused" to "Paused ($paused)"))

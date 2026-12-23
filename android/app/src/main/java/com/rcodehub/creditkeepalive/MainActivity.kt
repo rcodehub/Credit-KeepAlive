@@ -57,7 +57,7 @@ class MainActivity : ComponentActivity() {
     companion object { const val CARD = "card" }
 }
 
-/** Screens are plain names: cards, history, settings, card/ID, edit/ID, new. */
+/** Screens are plain names: cards, history, settings, card/ID, edit/ID, new, address. */
 @Composable
 fun Main(model: MainViewModel, openCard: Int = 0, opened: () -> Unit = {}) {
     val state by model.state.collectAsStateWithLifecycle()
@@ -88,6 +88,7 @@ fun Main(model: MainViewModel, openCard: Int = 0, opened: () -> Unit = {}) {
         val card = state.cards.firstOrNull { it.id == id }
         when {
             screen == "new" -> EditScreen(state, model, null, snackbar, ::back) { over = null }
+            screen == "address" -> AddressScreen(state, model, snackbar, ::back)
             card == null -> LaunchedEffect(screen) { over = null }
             screen.startsWith("edit/") -> EditScreen(state, model, card, snackbar, ::back) { over = null }
             else -> CardScreen(state, model, card, snackbar, ::back) { over = "edit/$id" }
@@ -107,8 +108,8 @@ fun Main(model: MainViewModel, openCard: Int = 0, opened: () -> Unit = {}) {
         Box(Modifier.padding(bottom = pad.calculateBottomPadding())) {
             when (tab) {
                 "history" -> HistoryScreen(state, model)
-                "settings" -> SettingsScreen(state, model)
-                else -> CardsScreen(state, model, open = { over = "card/$it" }, add = { over = "new" })
+                "settings" -> SettingsScreen(state, model) { over = "address" }
+                else -> CardsScreen(state, model, open = { over = "card/$it" }, add = { over = "new" }, changeAddress = { over = "address" })
             }
         }
     }

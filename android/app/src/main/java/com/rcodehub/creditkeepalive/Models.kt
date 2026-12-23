@@ -113,7 +113,17 @@ data class PairReply(@SerialName("device_id") val deviceId: Int, val key: String
 @Serializable data class Hello(val app: String = "", val paired: Boolean = false, val proof: String? = null)
 
 /** This phone's link to the server. */
-@Serializable data class Pairing(val deviceId: Int, val key: String, val addresses: List<String>)
+@Serializable
+data class Pairing(
+    val deviceId: Int,
+    val key: String,
+    /** Set on the web and refreshed at every check. */
+    val addresses: List<String>,
+    /** Typed on this phone. Kept apart, so a refresh with an out-of-date list from the server can't remove it. */
+    val typed: String? = null,
+) {
+    val all get() = (addresses + listOfNotNull(typed)).distinct()
+}
 
 /** A use marked on this phone that the server hasn't confirmed yet. */
 @Serializable

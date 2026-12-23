@@ -40,31 +40,56 @@ class Api(private val store: Store) {
 
     fun forgetAddress() { chosen = null }
 
-    /** The first saved address that proves it is this phone's server. */
+    private enum class Answer { OURS, REMOVED, OTHER, NONE }
+
+    /** Whether this phone's own server answers at [address]. The key itself is never sent here.
+     *  On another network, 192.168.1.50 is someone else's device, so an address counts only once it proves itself. */
+    private fun ask(pairing: Pairing, address: String): Answer {
+        val nonce = randomText()
+        val hello = try {
+            val request = Request.Builder().url("$address/api/v1/hello?device=${pairing.deviceId}&nonce=$nonce").build()
+            probe.newCall(request).execute().use { r ->
+                if (r.code != 200) return Answer.OTHER
+                json.decodeFromString<Hello>(r.body.string())
+            }
+        } catch (_: IOException) { return Answer.NONE } catch (_: IllegalArgumentException) { return Answer.OTHER }
+        if (hello.app != "credit-keepalive") return Answer.OTHER
+        if (!hello.paired) return Answer.REMOVED
+        val expected = proof(pairing.key, nonce).toByteArray()
+        return if (hello.proof != null && MessageDigest.isEqual(expected, hello.proof.toByteArray())) Answer.OURS else Answer.OTHER
+    }
+
+    private fun use(address: String) { chosen = address to System.currentTimeMillis(); connectedTo = address }
+
+    /** The first known address where this phone's server answers. */
     private fun base(pairing: Pairing): String {
         chosen?.let { (address, at) -> if (System.currentTimeMillis() - at < 60_000) return address }
         var removed = false
-        for (address in pairing.addresses) {
-            if (!allowedAddress(address)) continue
-            val nonce = randomText()
-            val hello = try {
-                val request = Request.Builder().url("$address/api/v1/hello?device=${pairing.deviceId}&nonce=$nonce").build()
-                probe.newCall(request).execute().use { r ->
-                    if (r.code != 200) null else json.decodeFromString<Hello>(r.body.string())
-                }
-            } catch (_: IOException) { null } catch (_: IllegalArgumentException) { null }
-            if (hello == null || hello.app != "credit-keepalive") continue
-            if (!hello.paired) { removed = true; continue }
-            // The key is sent only after this check. On another network, 192.168.1.50 is someone else's device.
-            val expected = proof(pairing.key, nonce).toByteArray()
-            if (hello.proof == null || !MessageDigest.isEqual(expected, hello.proof.toByteArray())) continue
-            chosen = address to System.currentTimeMillis()
-            connectedTo = address
-            return address
+        for (address in pairing.all.filter(::allowedAddress)) when (ask(pairing, address)) {
+            Answer.OURS -> { use(address); return address }
+            Answer.REMOVED -> removed = true
+            else -> {}
         }
         connectedTo = null
         if (removed) throw NotPaired()
         throw Offline("Can't reach Credit-KeepAlive.")
+    }
+
+    /** Adds an address typed on this phone, but only if this phone's own server answers there. */
+    fun useAddress(text: String) {
+        val pairing = store.pairing ?: throw NotPaired()
+        val address = PairLink.typed(text, "").addresses.firstOrNull()
+        if (address == null || !allowedAddress(address))
+            throw Refused(0, "Use an https address, or a home address such as 192.168.1.50:8686.")
+        when (ask(pairing, address)) {
+            Answer.OURS -> {
+                store.pairing = pairing.copy(typed = address.takeIf { it !in pairing.addresses })
+                use(address)
+            }
+            Answer.NONE -> throw Offline("Nothing answered at $address. Check the address and that this phone is online.")
+            Answer.REMOVED -> throw Refused(0, "That server doesn't know this phone. Pair it again from the Phones page.")
+            Answer.OTHER -> throw Refused(0, "Something answered at $address, but it isn't your Credit-KeepAlive. A login page in front can cause this.")
+        }
     }
 
     private fun raw(method: String, path: String, body: String? = null): ByteArray {

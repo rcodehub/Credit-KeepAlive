@@ -84,7 +84,7 @@ class PairTest : AppTest() {
             ui.onAllNodesWithText("Mark Used").onFirst().performClick()
             see("2 cards due")
             assertEquals(LocalDate.now().toString(), card("Gold Card").lastUsed)
-            assertTrue(repo.store.pending().isEmpty())
+            ui.waitUntil(15_000) { ui.waitForIdle(); repo.store.pending().isEmpty() }
             tap("Gold Card"); see("Mark Used Today"); see("Android app"); shot("3-card")
             tap("Edit"); see("Fixed due date"); shot("4-edit")
             ui.onNodeWithText("Gold Card").performTextReplacement("Gold Card Plus")
@@ -191,5 +191,29 @@ class RemovedTest : AppTest() {
         pair(); repo.refresh(); repo.api.unpair(); repo.api.forgetAddress()
         launch().use { see("This phone was removed"); tap("Pair Again"); see("Pair with your server") }
         assertNull(repo.store.pairing)
+    }
+}
+
+class AddressTest : AppTest() {
+    /** Away from home after the public address changed: the only way back is typing the new one. */
+    @Test fun changesTheAddressWhenNothingAnswers() {
+        val dead = "http://127.0.0.1:1"
+        val pairing = pair(); repo.refresh()
+        repo.store.pairing = pairing.copy(addresses = listOf(dead)); repo.api.forgetAddress()
+        launch().use {
+            see("Can't reach Credit-KeepAlive"); tap("Change Address"); see("Enter where your server is now");
+            ui.onNodeWithText("Address").performTextInput("127.0.0.1:2"); tap("Use Address"); see("Nothing answered at"); shot("8-address")
+            assertNull(repo.store.pairing!!.typed)
+            ui.onNode(hasSetTextAction()).performTextReplacement("127.0.0.1:18686"); tap("Use Address")
+            ui.waitUntil(15_000) { ui.waitForIdle(); repo.api.connectedTo == SERVER }
+            see("3 cards due") // back on the list, refreshed from the new address
+            ui.waitUntil(15_000) { ui.waitForIdle(); ui.onAllNodesWithText("Can't reach", substring = true).fetchSemanticsNodes().isEmpty() }
+        }
+        // A server still handing out an out-of-date list must not cut the phone off again.
+        repo.store.pairing = repo.store.pairing!!.copy(addresses = listOf(dead), typed = SERVER); repo.api.forgetAddress()
+        assertEquals(6, repo.api.sync().cards.size)
+        assertEquals(pairing.key, repo.store.pairing!!.key)
+        // and http to a public address is refused before anything is sent
+        assertTrue(runCatching { repo.api.useAddress("http://keepalive.example.com") }.exceptionOrNull() is Refused)
     }
 }

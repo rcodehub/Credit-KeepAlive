@@ -136,6 +136,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun undo(entry: HistoryEntry) = change("Entry removed.", done = { loadHistory(historyCard) }) { repo.api.undo(entry.id) }
 
+    /** [result] gets null when it worked, or what to show. */
+    fun changeAddress(text: String, result: (String?) -> Unit) {
+        if (_state.value.busy) return
+        _state.update { it.copy(busy = true) }
+        viewModelScope.launch {
+            val error = attempt { repo.api.useAddress(text) }
+            _state.update { it.copy(busy = false, message = if (error == null) "Address changed." else it.message) }
+            result(error?.message)
+            if (error == null) refresh()
+        }
+    }
+
     fun remind(who: String) = change("Reminders changed.") { repo.api.remind(who) }
 
     fun test() = change("Test sent.") { repo.api.test() }

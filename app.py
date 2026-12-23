@@ -1754,6 +1754,10 @@ body{margin:0;min-height:100vh;color:var(--text);background:var(--bg);
 a{color:var(--accent);text-decoration:none}
 .wrap{max-width:var(--maxw,1120px);margin:0 auto;padding:0 16px}
 main.wrap{padding-top:24px;padding-bottom:60px}
+/* Messages stay at the bottom of the window, because a saved page comes back scrolled to where you were. */
+.toasts{position:fixed;z-index:30;left:0;right:0;bottom:max(16px,env(safe-area-inset-bottom));display:grid;gap:8px;justify-items:center;padding:0 16px;pointer-events:none}
+.toasts .toast{margin:0;max-width:640px;max-height:40vh;overflow:auto;display:flex;align-items:flex-start;gap:12px;pointer-events:auto}
+.toasts .toast button{flex:none;width:32px;height:32px;margin:-5px -8px -5px 0;border:0;border-radius:8px;background:transparent;color:inherit;font:inherit;font-size:22px;line-height:1;cursor:pointer}
 .top{position:sticky;top:0;z-index:10;backdrop-filter:blur(12px);background:var(--bg);border-bottom:1px solid var(--line)}
 .topbar{display:flex;align-items:center;gap:12px;min-height:60px;flex-wrap:wrap;padding-top:8px;padding-bottom:8px}
 .brand{font-weight:800;color:var(--text);display:flex;gap:8px;align-items:center;margin-right:auto;font-size:1.02rem}
@@ -2025,7 +2029,7 @@ BASE = r"""<!doctype html>
   {% endif %}
 </div></header>
 <main class="wrap">
-{% with messages = get_flashed_messages() %}{% for m in messages %}<div class="toast">{{ m }}</div>{% endfor %}{% endwith %}
+{% with messages = get_flashed_messages() %}{% if messages %}<div class="toasts" role="status">{% for m in messages %}<div class="toast"><span>{{ m }}</span><button type="button" aria-label="Close message" onclick="this.parentNode.remove()">&times;</button></div>{% endfor %}</div>{% endif %}{% endwith %}
 {% block content %}{% endblock %}
 </main>
 <footer class="wrap meta" style="padding:18px 0 28px;text-align:center">Credit-KeepAlive{% if app_version %} version {{ app_version }}{% endif %}</footer>
