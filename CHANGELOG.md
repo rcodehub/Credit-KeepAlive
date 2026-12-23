@@ -17,7 +17,7 @@ What Credit-KeepAlive can do now, grouped by area. The daily entries below have 
 
 ### 2026-12-23
 
-- Android app: see, add, edit and mark cards as used from a phone, with its own reminders and a Mark Used button. It doesn't need ntfy. Pair a phone on the new Phones page.
+- Android app: see, add, edit and mark cards as used from a phone, with its own reminders and a Mark Used button. It doesn't need ntfy. Pair a phone on the new Phones page. Save Addresses there updates phones that are already paired.
 - Choose ntfy, the Android app or both for each person. If a phone stops checking in for 3 days, its reminders go back to ntfy.
 - Safer to open to the internet:
   - Password lockouts can't be dodged with faked or changing addresses, and guesses spread over many addresses are paused. The home network and paired phones aren't affected.

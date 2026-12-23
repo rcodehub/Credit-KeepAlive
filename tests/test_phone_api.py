@@ -105,6 +105,18 @@ class PhoneApi(unittest.TestCase):
         d, _ = self.pair(public="https://keepalive.example.com/")
         self.assertEqual(d["addresses"], ["http://192.168.1.50:8686", "https://keepalive.example.com"])
 
+    def test_save_addresses_without_a_code(self):
+        _, h = self.pair()
+        save = lambda public: self.post("/phones/pair", remind="*", home="http://192.168.1.50:8686", public=public, save_only="1")
+        self.assertEqual(save("https://new.example.com").status_code, 302)
+        for path in ("sync", "notices"):  # a paired phone learns the change either way
+            self.assertEqual(self.phone.get("/api/v1/" + path, headers=h).json["addresses"],
+                             ["http://192.168.1.50:8686", "https://new.example.com"])
+        save("http://plain.example.com")  # refused, and the good one stays
+        self.assertEqual(A.get_setting("app_public_address"), "https://new.example.com")
+        conn = A.db(); codes = conn.execute("SELECT COUNT(*) FROM pair_codes").fetchone()[0]; conn.close()
+        self.assertEqual(codes, 0)
+
     def test_card_upkeep(self):
         _, h = self.pair()
         new = {"nickname": "Venture", "issuer": "Capital One", "owner": "Ann", "last4": "9876", "interval_days": 60,

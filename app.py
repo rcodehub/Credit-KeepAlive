@@ -2588,7 +2588,9 @@ PHONES = r"""{% extends 'base.html' %}
       <span class="meta">Used away from home. Must start with https. Leave blank if there isn't one.</span>
     </label>
   </div>
-  <div class="actions"><button class="primary" type="submit">Create Pairing Code</button></div>
+  <div class="actions"><button class="primary" type="submit">Create Pairing Code</button>
+    <button class="ghost" type="submit" name="save_only" value="1">Save Addresses</button></div>
+  <p class="meta">Changed an address? Save Addresses is enough for phones that are already paired. They switch the next time they reach this server.</p>
 </form>
 <form method="post" action="{{ url_for('phone_via_save') }}" class="panel form">
   <h2>How Phone Reminders Arrive</h2>
@@ -5866,6 +5868,9 @@ def phone_pair():
         abort(400)
     set_setting("app_home_address", home or "")
     set_setting("app_public_address", public or "")
+    if f.get("save_only"):
+        flash("Addresses saved. Paired phones switch to them the next time they check in.")
+        return redirect(url_for("phones_page"))
     code = "".join(secrets.choice(PAIR_ALPHABET) for _ in range(8))
     conn = db()
     conn.execute("DELETE FROM pair_codes WHERE expires < ?", (time.time(),))
