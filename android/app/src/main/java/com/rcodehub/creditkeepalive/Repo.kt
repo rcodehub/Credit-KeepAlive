@@ -26,14 +26,15 @@ class Repo(private val context: Context) {
     fun cards(): List<Card> {
         val waiting = store.pending().groupBy { it.cardId }
         return store.saved?.cards.orEmpty().map { card ->
-            val day = waiting[card.id]?.maxOf { it.usedOn } ?: return@map card
-            card.copy(lastUsed = maxOf(day, card.lastUsed ?: ""), waiting = true)
+            val uses = waiting[card.id] ?: return@map card
+            card.copy(lastUsed = uses.fold(card.lastUsed) { last, use -> use.applyTo(last) }, waiting = true)
         }
     }
 
-    /** Saved on the phone first, so it is never lost if there is no connection. */
-    fun markUsed(cardId: Int, day: LocalDate = LocalDate.now()) {
-        store.addPending(PendingUse(cardId, day.toString(), UUID.randomUUID().toString()))
+    /** Saved on the phone first, so it is never lost if there is no connection. [picked]: the user chose the day. */
+    fun markUsed(cardId: Int, day: LocalDate = LocalDate.now(), picked: Boolean = false) {
+        val shown = if (picked) cards().firstOrNull { it.id == cardId }?.lastUsed ?: "" else null
+        store.addPending(PendingUse(cardId, day.toString(), UUID.randomUUID().toString(), shown))
         Reminders.cancel(context, cardId)
     }
 

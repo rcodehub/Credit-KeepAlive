@@ -88,15 +88,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Works without a connection: the use is kept on the phone and sent when the server can be reached. */
-    fun markUsed(card: Card, day: LocalDate = LocalDate.now()) {
+    fun markUsed(card: Card, picked: LocalDate? = null) {
         viewModelScope.launch {
-            withContext(io) { repo.markUsed(card.id, day) }
+            withContext(io) { repo.markUsed(card.id, picked ?: LocalDate.now(), picked != null) }
             _state.update { fromStore(it) }
             val error = attempt { repo.refresh() }
             _state.update {
                 fromStore(it).copy(
                     problem = error?.message, removed = error is NotPaired,
-                    message = if (error == null) "Marked ${card.nickname} as used." else "Saved on this phone. It will be sent when Credit-KeepAlive can be reached.",
+                    message = if (error == null) "Marked ${card.nickname} as used${picked?.let { d -> " on ${niceDate(d.toString())}" } ?: ""}." else "Saved on this phone. It will be sent when Credit-KeepAlive can be reached.",
                 )
             }
             if (error is Offline) CheckWorker.now(getApplication())

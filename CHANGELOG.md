@@ -15,6 +15,10 @@ What Credit-KeepAlive can do now, grouped by area. The daily entries below have 
 - **Security:** CSRF protection on every form, security headers, login lockout per address, a rate limit on Mark Used, a Secure cookie over HTTPS, no caching of pages with card details, and a password change signs out other browsers. Pictures from private network addresses are refused.
 - **Reliability:** The phone server starts reliably on first run. Every page shows its version (date, run number and commit). deploy.bat copies the files it needs.
 
+### 2026-12-27
+
+- Fixed in the Android app (1.1.1): Used on Another Day was ignored when the day was earlier than the card's last use. The picked day now counts, and the due date follows it.
+
 ### 2026-12-23
 
 - Android app: see, add, edit and mark cards as used from a phone, with its own reminders and a Mark Used button. It doesn't need ntfy. Pair a phone on the new Phones page. Save Addresses there updates phones that are already paired, and Change Address in the app covers a phone that can't reach the old one.

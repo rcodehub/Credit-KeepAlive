@@ -6466,19 +6466,25 @@ def api_card(card_id):
 @app.post(API_PREFIX + "cards/<int:card_id>/used")
 def api_used(card_id):
     """Log a use. The app may send one late (it was offline) or twice (the reply was lost):
-    request_id makes a repeat harmless, and an older date never replaces a newer last use."""
+    request_id makes a repeat harmless, and an older date normally doesn't replace a newer last use.
+
+    A date the user picked by hand comes with "replaces": the last use the phone was showing ("" for never).
+    If that is still the card's last use, the picked date replaces it even when it is earlier. If the card was
+    used again since, on another phone or the web, the newer date stays."""
     data = _body()
     day = _api_day(data.get("used_on"))
     request_id = _text(data, "request_id", 64)
     if not request_id:
         raise ApiError(400, "The request was not understood. Update the app.")
+    replaces = data.get("replaces") if isinstance(data.get("replaces"), str) else None
     _api_one(card_id)
     conn = db()
     added = conn.execute("INSERT OR IGNORE INTO usage_log(card_id, used_on, source, logged_at, request_id) VALUES(?,?,?,?,?)",
                          (card_id, day, "app", datetime.now().isoformat(timespec="minutes"), request_id)).rowcount
     if added:
-        newer = conn.execute("UPDATE cards SET last_used=?, last_notified=NULL WHERE id=? AND (last_used IS NULL OR last_used < ?)",
-                             (day, card_id, day)).rowcount
+        newer = conn.execute("UPDATE cards SET last_used=?, last_notified=NULL WHERE id=? "
+                             "AND (last_used IS NULL OR last_used < ? OR COALESCE(last_used, '') = ?)",
+                             (day, card_id, day, replaces)).rowcount
         if newer:
             conn.execute("DELETE FROM notices WHERE card_id=? AND kind='use'", (card_id,))
             plan_saved_card(conn, card_id)

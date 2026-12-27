@@ -217,3 +217,29 @@ class AddressTest : AppTest() {
         assertTrue(runCatching { repo.api.useAddress("http://keepalive.example.com") }.exceptionOrNull() is Refused)
     }
 }
+
+class OtherDayTest : AppTest() {
+    /** A date picked by hand counts even when it is earlier than the last use on record. */
+    @Test fun usedOnAnEarlierDay() {
+        pair(); repo.refresh()
+        val before = LocalDate.parse(card("Venture X").lastUsed!!)
+        val picked = if (before.dayOfMonth > 1) before.withDayOfMonth(1) else before.withDayOfMonth(2).takeIf { !it.isAfter(LocalDate.now()) } ?: return
+        launch(Intent(app, MainActivity::class.java).putExtra(MainActivity.CARD, card("Venture X").id)).use {
+            tap("Used on Another Day")
+            val name = picked.format(java.time.format.DateTimeFormatter.ofPattern("EEEE, MMMM d, yyyy", java.util.Locale.US))
+            see(name); ui.onAllNodesWithText(name, substring = true).onLast().performClick()
+            ui.onNode(hasText("Choose Date") or hasText("Mark Used")).performClick()
+            ui.waitUntil(15_000) { ui.waitForIdle(); repo.store.pending().isEmpty() && repo.api.history(card("Venture X").id).isNotEmpty() }
+            assertEquals(picked.toString(), repo.api.sync().cards.first { it.nickname == "Venture X" }.lastUsed)
+            ui.waitUntil(15_000) { ui.waitForIdle(); card("Venture X").lastUsed == picked.toString() }
+        }
+        // The same without a connection: shown at once, and right after it is sent.
+        val pairing = repo.store.pairing!!; val gold = card("Gold Card")
+        repo.store.pairing = pairing.copy(addresses = listOf("http://127.0.0.1:1")); repo.api.forgetAddress()
+        val day = LocalDate.parse(gold.lastUsed!!).minusDays(10)
+        repo.markUsed(gold.id, day, picked = true)
+        assertEquals(day.toString(), card("Gold Card").lastUsed)
+        repo.store.pairing = pairing; repo.api.forgetAddress(); check()
+        assertEquals(day.toString(), repo.api.sync().cards.first { it.id == gold.id }.lastUsed)
+    }
+}

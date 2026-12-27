@@ -197,11 +197,11 @@ fun CardScreen(state: UiState, model: MainViewModel, card: Card, snackbar: Snack
             HistoryList(state.history?.filter { it.cardId == card.id }, showCard = false, model)
         }
     }
-    if (picking) DayPicker(card.lastUsed, { picking = false }) { picking = false; model.markUsed(card, it) }
+    if (picking) DayPicker(card.lastUsed, "Mark Used", { picking = false }) { picking = false; model.markUsed(card, it) }
 }
 
 @Composable
-fun DayPicker(start: String?, close: () -> Unit, picked: (LocalDate) -> Unit) {
+fun DayPicker(start: String?, action: String, close: () -> Unit, picked: (LocalDate) -> Unit) {
     val today = LocalDate.now().toEpochDay() * 86_400_000
     val picker = rememberDatePickerState(
         initialSelectedDateMillis = start?.let { runCatching { LocalDate.parse(it).toEpochDay() * 86_400_000 }.getOrNull() } ?: today,
@@ -210,7 +210,7 @@ fun DayPicker(start: String?, close: () -> Unit, picked: (LocalDate) -> Unit) {
             override fun isSelectableYear(year: Int) = year <= LocalDate.now().year
         })
     DatePickerDialog(onDismissRequest = close,
-        confirmButton = { TextButton({ picker.selectedDateMillis?.let { picked(Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate()) } }) { Text("Choose Date") } },
+        confirmButton = { TextButton({ picker.selectedDateMillis?.let { picked(Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate()) } }) { Text(action) } },
         dismissButton = { TextButton(close) { Text("Cancel") } }) { DatePicker(picker) }
 }
 
@@ -338,7 +338,7 @@ fun EditScreen(state: UiState, model: MainViewModel, card: Card?, snackbar: Snac
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("Delete Card") }
         }
     }
-    if (picking) DayPicker(lastUsed, { picking = false }) { lastUsed = it.toString(); picking = false }
+    if (picking) DayPicker(lastUsed, "Choose Date", { picking = false }) { lastUsed = it.toString(); picking = false }
     if (deleting && card != null) AlertDialog(onDismissRequest = { deleting = false }, title = { Text("Delete ${card.nickname}?") },
         text = { Text("The card and its history are removed for everyone.") },
         confirmButton = { TextButton({ deleting = false; model.delete(card.id, saved) }) { Text("Delete Card", color = MaterialTheme.colorScheme.error) } },

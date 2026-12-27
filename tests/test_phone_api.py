@@ -147,6 +147,21 @@ class PhoneApi(unittest.TestCase):
         self.phone.delete(f"/api/v1/history/{e[0]['id']}", headers=h)
         self.assertEqual(self.phone.get("/api/v1/sync", headers=h).json["cards"][0]["last_used"], ago(3))
 
+    def test_a_picked_date_counts_even_when_earlier(self):
+        cid = self.card(used=ago(5)); _, h = self.pair()
+        use = lambda day, rid, **kw: self.phone.post(f"/api/v1/cards/{cid}/used", json={"used_on": day, "request_id": rid, **kw}, headers=h).json["card"]
+        c = use(ago(20), "a", replaces=ago(5))
+        self.assertEqual(c["last_used"], ago(20))
+        self.assertTrue(1 <= c["days"] <= 10, c["days"])  # the due date follows it
+        self.assertEqual(use(ago(20), "a", replaces=ago(5))["last_used"], ago(20))
+        use(ago(1), "b")  # used today-ish on another phone, then an offline phone's older pick arrives
+        self.assertEqual(use(ago(9), "c", replaces=ago(20))["last_used"], ago(1))
+        for bad in (None, 5, ["x"]):
+            self.assertEqual(use(ago(9), f"d{bad}", replaces=bad)["last_used"], ago(1))
+        never = self.card("New")
+        r = self.phone.post(f"/api/v1/cards/{never}/used", json={"used_on": ago(3), "request_id": "n", "replaces": ""}, headers=h)
+        self.assertEqual(r.json["card"]["last_used"], ago(3))
+
     def test_reminders_choose_app_or_ntfy(self):
         A.set_setting("ntfy_url", "https://ntfy.sh/t")
         self.card("AnnCard", "Ann", ago(40)); self.card("BobCard", "Bob", ago(40)); self.card("Free", "", ago(40))

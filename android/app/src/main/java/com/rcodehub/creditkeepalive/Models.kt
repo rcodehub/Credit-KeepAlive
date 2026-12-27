@@ -131,4 +131,9 @@ data class PendingUse(
     @SerialName("card_id") val cardId: Int,
     @SerialName("used_on") val usedOn: String,
     @SerialName("request_id") val requestId: String,
-)
+    /** For a date picked by hand: the last use shown at the time ("" for never). It may then be set to an earlier day. */
+    val replaces: String? = null,
+) {
+    /** The card's last use once this one is counted. The server decides the same way (api_used in app.py). */
+    fun applyTo(lastUsed: String?): String = if (replaces == (lastUsed ?: "")) usedOn else maxOf(usedOn, lastUsed ?: "")
+}
