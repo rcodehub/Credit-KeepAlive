@@ -27,7 +27,7 @@ jobs:
       BUILD_NUMBER: ${{ github.event.workflow_run.run_number || github.run_number }}
       SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ env.SHA }}
           persist-credentials: false
