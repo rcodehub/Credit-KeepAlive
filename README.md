@@ -101,9 +101,11 @@ Repeat these steps on each iPhone. Other browsers that support web push work the
 
 ## Android app
 
+**[Download Credit-KeepAlive.apk](https://github.com/rcodehub/credit-keepalive/releases/latest/download/Credit-KeepAlive.apk)** (the newest version)
+
 The app is an alternative to ntfy for Android phones (Android 8 or later). It shows every card, marks cards as used, and shows its own reminders.
 
-1. On the phone, open **Phones** on the web and download the app. Install it. Android asks you to allow installs from the app you opened it with.
+1. Download the app on the phone, from the link above or from your own server's dashboard, and open it to install. Android asks you to allow installs from the app you opened it with.
 2. On the web, open **Phones**, check the home and public addresses, and press **Create Pairing Code**.
 3. In the app, tap **Scan Code**.
 

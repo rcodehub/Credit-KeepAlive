@@ -131,6 +131,7 @@ class PhoneApi(unittest.TestCase):
         self.assertEqual(self.phone.get("/phones/Credit-KeepAlive.apk").status_code, 302)  # login needed
         web = self.web.get("/phones/Credit-KeepAlive.apk")
         self.assertEqual((web.data, web.mimetype), (data, A.APK_TYPE))
+        self.assertIn('href="/phones/Credit-KeepAlive.apk"', self.web.get("/").get_data(as_text=True))
 
     def test_card_upkeep(self):
         _, h = self.pair()

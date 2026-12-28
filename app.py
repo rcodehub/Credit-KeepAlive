@@ -2173,6 +2173,7 @@ DASHBOARD = r"""{% extends 'base.html' %}
   <div>
     <h1>Your Cards</h1>
     <p class="meta">{{ stats.active }} active · {{ stats.due }} due now{% if stats.paused %} · {{ stats.paused }} paused{% endif %}</p>
+    {% if android %}<p class="meta" id="get-android" style="margin-top:4px"><a href="{{ url_for('android_download') }}" download>Download the Android app</a> (version {{ android.version }})</p>{% endif %}
   </div>
   {% if stats.next %}
   <div class="next-up">
@@ -2754,6 +2755,8 @@ WEB_APP_JS = r"""// Reminders for the Home Screen web app. Runs on every page wh
   var box = document.getElementById('this-phone');
   var installed = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
   var apple = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  var android = document.getElementById('get-android');
+  if (android && apple) android.hidden = true;  // no use on an iPhone or iPad
   function show(id) { if (box) box.querySelectorAll('[data-state]').forEach(function (el) { el.hidden = el.dataset.state !== id; }); }
   function note(text) { var el = box && box.querySelector('.problem'); if (el) { el.textContent = text; el.hidden = !text; } }
   function remember(k, v) { try { if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) {} }
@@ -3892,7 +3895,7 @@ def index():
         filter_name = "all"
     views = all_card_views()
     return _render(
-        "dashboard.html", page="dashboard", filter=filter_name,
+        "dashboard.html", android=android_release(), page="dashboard", filter=filter_name,
         stats=dashboard_stats(views), groups=grouped_views(filter_name, views),
         people_count=len(people_rows()), today=date.today().isoformat(),
         ntfy_update=ntfy_update_notice(),
