@@ -15,6 +15,11 @@ What Credit-KeepAlive can do now, grouped by area. The daily entries below have 
 - **Security:** CSRF protection on every form, security headers, login lockout per address, a rate limit on Mark Used, a Secure cookie over HTTPS, no caching of pages with card details, and a password change signs out other browsers. Pictures from private network addresses are refused.
 - **Reliability:** The phone server starts reliably on first run. Every page shows its version (date, run number and commit). deploy.bat copies the files it needs.
 
+### 2026-12-28
+
+- Android app 1.2.0: tells you when a new version is ready and installs it from your own server. The Phones page also has a download link.
+- ntfy 2.39.0, a security release. Each new image now picks up the newest ntfy by itself, and is published only after it starts and answers.
+
 ### 2026-12-27
 
 - Fixed in the Android app (1.1.1): Used on Another Day was ignored when the day was earlier than the card's last use. The picked day now counts, and the due date follows it.

@@ -2166,8 +2166,8 @@ DASHBOARD = r"""{% extends 'base.html' %}
 {% block title %}Cards · Credit-KeepAlive{% endblock %}
 {% block content %}
 {% if ntfy_update %}
-<div class="notice"><b>Developer notice:</b> ntfy {{ ntfy_update.latest }} is out, and this build includes {{ ntfy_update.local }}.
-  Rebuild Credit-KeepAlive to pick it up.</div>
+<div class="notice"><b>Developer notice:</b> ntfy {{ ntfy_update.latest }} is out, and this image includes {{ ntfy_update.local }}.
+  The next Credit-KeepAlive build includes it by itself. To get it sooner, run the build workflow on GitHub, then update the container.</div>
 {% endif %}
 <div class="hero">
   <div>
@@ -2648,6 +2648,7 @@ PHONES = r"""{% extends 'base.html' %}
 {% endfor %}
 <form method="post" action="{{ url_for('phone_pair') }}" class="panel form">
   <h2>Pair an Android Phone</h2>
+  {% if android %}<p class="meta">Need the app? Open this page on the phone and <a href="{{ url_for('android_download') }}">download version {{ android.version }}</a>. After that, the app tells you about updates itself.</p>{% endif %}
   <label>Show reminders for
     <select name="remind">
       <option value="*">Everyone</option>
@@ -6050,7 +6051,7 @@ def _render_phones(**extra):
         d["seen"] = (d["last_seen"] or "never").replace("T", " ")
         d["quiet"] = not d["push"] and (d["last_seen"] or "")[:10] < (today - timedelta(days=DEVICE_QUIET_DAYS)).isoformat()
     ctx = dict(devices=rows, people=people_rows(), home=home, public=public, qr=None, via_names=VIA_NAMES,
-               push_public=webpush.public_key(push_key()), no_owner_via=get_setting("no_owner_via"), quiet_days=DEVICE_QUIET_DAYS)
+               android=android_release(), push_public=webpush.public_key(push_key()), no_owner_via=get_setting("no_owner_via"), quiet_days=DEVICE_QUIET_DAYS)
     ctx.update(extra)
     return _render("phones.html", page="phones", **ctx)
 
@@ -6142,6 +6143,39 @@ def phone_remove(device_id):
     remove_device(device_id)
     flash("Phone removed. It can no longer see or change cards.")
     return redirect(url_for("phones_page"))
+
+
+# -- the Android app's own updates: the container carries the version that belongs with it
+ANDROID_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "android-app")
+APK_TYPE = "application/vnd.android.package-archive"
+
+
+def android_release():
+    """{code, version, size, sha256} of the app in this image, or None. Written by android/release.sh."""
+    try:
+        with open(os.path.join(ANDROID_DIR, "version.json"), encoding="utf-8") as f:
+            info = json.load(f)
+        if os.path.getsize(os.path.join(ANDROID_DIR, "Credit-KeepAlive.apk")) == info["size"]:
+            return {k: info[k] for k in ("code", "version", "size", "sha256")}
+    except (OSError, ValueError, KeyError):
+        pass
+    return None
+
+
+def _send_apk():
+    if android_release() is None:
+        abort(404)
+    return send_from_directory(ANDROID_DIR, "Credit-KeepAlive.apk", mimetype=APK_TYPE, as_attachment=True)
+
+
+@app.get("/phones/Credit-KeepAlive.apk")
+def android_download():
+    return _send_apk()
+
+
+@app.get(API_PREFIX + "app.apk")
+def api_android_download():
+    return _send_apk()
 
 
 # -- Home Screen web app (iPhone, and any browser with Web Push)
@@ -6387,7 +6421,7 @@ def api_sync():
     notices, due = _api_notices()
     return jsonify(cards=cards, notices=notices, due=due, people=[p["name"] for p in people_rows()],
                    today=date.today().isoformat(), default_interval=int(get_setting("default_interval") or 45),
-                   addresses=phone_addresses(), version=APP_VERSION,
+                   addresses=phone_addresses(), version=APP_VERSION, android=android_release(),
                    device={"name": g.device["name"], "remind": g.device["remind"]})
 
 
@@ -6395,7 +6429,7 @@ def api_sync():
 def api_notices():
     """The small reply the background check asks for."""
     notices, due = _api_notices()
-    return jsonify(notices=notices, due=due, addresses=phone_addresses())
+    return jsonify(notices=notices, due=due, addresses=phone_addresses(), android=android_release())
 
 
 @app.post(API_PREFIX + "notices/ack")

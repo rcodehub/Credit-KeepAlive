@@ -6,7 +6,9 @@ Kotlin and Jetpack Compose. It talks to `/api/v1/` in `app.py`.
 
 Needs JDK 17 or later and the Android SDK (platform 36). Set `sdk.dir` in `local.properties`.
 
-    ./gradlew :app:assembleRelease
+    ./release.sh
+
+This also copies the signed app and its version into `android-app/`, which the container serves to phones.
 
 The release APK is signed only if `keystore.properties` exists here:
 

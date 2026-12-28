@@ -6,6 +6,7 @@ on:
     paths:
       - "app.py"
       - "webpush.py"
+      - "android-app/**"
       - "app-icon.png"
       - "ntfy_accounts.py"
       - "gunicorn.conf.py"
@@ -29,6 +30,11 @@ jobs:
         run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/credit-keepalive" >> "$GITHUB_ENV"
       - name: Work out the version number
         run: echo "APP_VERSION=$(date -u +%Y.%m.%d)-${GITHUB_RUN_NUMBER}-${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+
+      - name: Find the newest ntfy release
+        run: echo "NTFY_VERSION=$(.github/scripts/ntfy_version.sh)" >> "$GITHUB_ENV"
+        env:
+          GH_TOKEN: ${{ github.token }}
 
       # Docker Hub is optional: it is used only when both secrets exist. Secrets can't be read
       # in an "if:" directly, so this step turns them into an output that later steps check.
@@ -68,6 +74,20 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
+      # Built and started here first, because it can include an ntfy release nobody has tried with this app yet.
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          platforms: linux/amd64
+          build-args: |
+            APP_VERSION=${{ env.APP_VERSION }}
+            NTFY_VERSION=${{ env.NTFY_VERSION }}
+          tags: check:latest
+
+      - name: Check that the container starts
+        run: .github/scripts/check_image.sh check:latest "$NTFY_VERSION"
+
       - uses: docker/build-push-action@v6
         with:
           context: .
@@ -75,6 +95,7 @@ jobs:
           platforms: linux/amd64
           build-args: |
             APP_VERSION=${{ env.APP_VERSION }}
+            NTFY_VERSION=${{ env.NTFY_VERSION }}
           tags: ${{ steps.tags.outputs.list }}
 
   # Scans the image just pushed to GHCR, by its commit tag (the same tag the build job pushed).

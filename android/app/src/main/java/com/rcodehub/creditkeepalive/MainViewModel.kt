@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.io.IOException
 import java.time.LocalDate
 
@@ -32,6 +33,11 @@ data class UiState(
     /** Why the shown cards may be old, or null when the last refresh worked. */
     val problem: String? = null,
     val removed: Boolean = false,
+    /** A newer version of this app, or null. */
+    val update: AppRelease? = null,
+    val downloading: Boolean = false,
+    /** A checked download, ready for Android's installer. */
+    val install: File? = null,
     /** Shown once at the bottom of the screen. */
     val message: String? = null,
 )
@@ -49,6 +55,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             catalog = repo.store.catalog ?: s.catalog, remind = saved?.device?.remind ?: "*",
             defaultInterval = saved?.defaultInterval ?: 45, syncedAt = repo.store.syncedAt,
             connectedTo = repo.api.connectedTo, serverVersion = saved?.version.orEmpty(),
+            update = repo.update,
         )
     }
 
@@ -62,6 +69,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { fromStore(it).copy(refreshing = false, problem = error?.message, removed = error is NotPaired) }
         }
     }
+
+    fun checkForUpdate() = change(null, done = {
+        say(repo.update?.let { "Version ${it.version} is ready." } ?: "You have the newest version.")
+        _state.update { fromStore(it) }
+    }) { repo.refresh() }
+
+    fun downloadUpdate() {
+        if (_state.value.downloading) return
+        _state.update { it.copy(downloading = true) }
+        viewModelScope.launch {
+            var file: File? = null
+            val error = attempt { file = repo.downloadUpdate() }
+            _state.update { it.copy(downloading = false, install = file, message = error?.message ?: it.message) }
+        }
+    }
+
+    fun installOpened() = _state.update { it.copy(install = null) }
 
     private suspend fun attempt(block: () -> Unit): IOException? = withContext(io) {
         try { block(); null } catch (e: IOException) { e }

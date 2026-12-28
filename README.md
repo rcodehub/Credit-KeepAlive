@@ -103,7 +103,7 @@ Repeat these steps on each iPhone. Other browsers that support web push work the
 
 The app is an alternative to ntfy for Android phones (Android 8 or later). It shows every card, marks cards as used, and shows its own reminders.
 
-1. Install the APK on the phone. Android asks you to allow installs from the app you opened it with.
+1. On the phone, open **Phones** on the web and download the app. Install it. Android asks you to allow installs from the app you opened it with.
 2. On the web, open **Phones**, check the home and public addresses, and press **Create Pairing Code**.
 3. In the app, tap **Scan Code**.
 
@@ -112,6 +112,8 @@ The app tries the home address first, then the public one. The public address mu
 If the address changes while a phone is away from home, use **Change Address** in the app. For all phones, use **Phones → Save Addresses** on the web.
 
 If the public address is behind a login page such as Cloudflare Access, let `/api/v1/` through it. Each phone has its own key, and removing the phone on the Phones page ends its access at once.
+
+The container carries the app version that belongs with it. After you update the container, the app offers the update within about 15 minutes, or at once when you open it.
 
 The source and build steps are in [android](android/README.md).
 

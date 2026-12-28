@@ -93,6 +93,15 @@ fun ProblemNote(state: UiState, model: MainViewModel, changeAddress: () -> Unit)
 }
 
 @Composable
+fun UpdateNote(release: AppRelease, state: UiState, model: MainViewModel) =
+    Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+        Row(Modifier.padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Version ${release.version} of this app is ready.", Modifier.weight(1f))
+            TextButton(model::downloadUpdate, enabled = !state.downloading) { Text(if (state.downloading) "Downloading…" else "Update App") }
+        }
+    }
+
+@Composable
 fun CardsScreen(state: UiState, model: MainViewModel, open: (Int) -> Unit, add: () -> Unit, changeAddress: () -> Unit) {
     var filter by rememberSaveable { mutableStateOf("all") }
     val due = state.cards.count { it.isDue }
@@ -115,6 +124,7 @@ fun CardsScreen(state: UiState, model: MainViewModel, open: (Int) -> Unit, add: 
         PullToRefreshBox(state.refreshing, { model.refresh() }, Modifier.padding(pad).fillMaxSize()) {
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp, 4.dp, 16.dp, 96.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 item(key = "note") { ProblemNote(state, model, changeAddress) }
+                state.update?.let { item(key = "update") { UpdateNote(it, state, model) } }
                 if (state.cards.isNotEmpty()) item(key = "filters") {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         for ((key, text) in listOf("all" to "All", "due" to "Due ($due)", "paused" to "Paused ($paused)"))

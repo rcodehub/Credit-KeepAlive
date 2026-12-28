@@ -1,3 +1,7 @@
+# The build passes in the newest ntfy release (.github/scripts/ntfy_version.sh). This one is used for a build by hand.
+ARG NTFY_VERSION=v2.39.0
+FROM binwiederhier/ntfy:${NTFY_VERSION} AS ntfy
+
 FROM python:3.12-slim
 
 # Set by the build (see .github/workflows/docker.yml). Shown in the dashboard footer.
@@ -13,8 +17,7 @@ ENV APP_VERSION=${APP_VERSION} \
     NTFY_ENABLE_LOGIN=true
 
 # The ntfy server runs in this same container. Its program is copied from the official image.
-# Pinned to a release, so a rebuild can't change the phone server underneath us.
-COPY --from=binwiederhier/ntfy:v2.38.4 /usr/bin/ntfy /usr/local/bin/ntfy
+COPY --from=ntfy /usr/bin/ntfy /usr/local/bin/ntfy
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends tzdata \
@@ -27,6 +30,8 @@ RUN pip install --no-cache-dir -r requirements.txt \
     && pip uninstall -y pip
 
 COPY app.py webpush.py app-icon.png ntfy_accounts.py gunicorn.conf.py entrypoint.sh ./
+# The Android app, which phones update from this server.
+COPY android-app ./android-app
 # Files saved on Windows can carry CRLF line endings, which break the shell script.
 RUN sed -i 's/\r$//' entrypoint.sh && chmod +x entrypoint.sh
 

@@ -64,11 +64,18 @@ data class Notice(
     val text: String,
 )
 
+/** The app version the server carries. */
+@Serializable
+data class AppRelease(val code: Int, val version: String, val size: Long, val sha256: String) {
+    val isNewer get() = code > BuildConfig.VERSION_CODE
+}
+
 @Serializable
 data class NoticesReply(
     val notices: List<Notice> = emptyList(),
     val due: List<Int> = emptyList(),
     val addresses: List<String> = emptyList(),
+    val android: AppRelease? = null,
 )
 
 @Serializable data class DeviceInfo(val name: String = "", val remind: String = "*")
@@ -84,6 +91,7 @@ data class SyncReply(
     val addresses: List<String> = emptyList(),
     val version: String = "",
     val device: DeviceInfo = DeviceInfo(),
+    val android: AppRelease? = null,
 )
 
 @Serializable data class CardType(val issuer: String, val name: String)

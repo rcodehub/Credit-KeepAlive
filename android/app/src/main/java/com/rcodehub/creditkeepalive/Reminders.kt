@@ -30,12 +30,16 @@ import java.util.concurrent.TimeUnit
 
 object Reminders {
     private const val CHANNEL = "reminders"
+    private const val UPDATES = "updates"
     private const val USE = "use"
+    private const val UPDATE = "update"
 
     fun createChannels(context: Context) {
         val channel = NotificationChannel(CHANNEL, "Card reminders", NotificationManager.IMPORTANCE_HIGH)
         channel.description = "Tells you when it's time to use a card."
-        context.getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+        val updates = NotificationChannel(UPDATES, "App updates", NotificationManager.IMPORTANCE_LOW)
+        updates.description = "Tells you once when a new version of this app is ready."
+        context.getSystemService(NotificationManager::class.java).createNotificationChannels(listOf(channel, updates))
     }
 
     fun allowed(context: Context): Boolean =
@@ -67,6 +71,17 @@ object Reminders {
         }
         NotificationManagerCompat.from(context).notify(notice.kind, id, builder.build())
     }
+
+    @SuppressLint("MissingPermission") // callers check allowed()
+    fun showUpdate(context: Context, release: AppRelease) {
+        val open = PendingIntent.getActivity(context, -1, Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE)
+        NotificationManagerCompat.from(context).notify(UPDATE, 0, NotificationCompat.Builder(context, UPDATES)
+            .setSmallIcon(R.drawable.ic_notify).setColor(0xFF3B6CF6.toInt()).setContentTitle("App update ready")
+            .setContentText("Open Credit-KeepAlive to install version ${release.version}.").setContentIntent(open).setAutoCancel(true).build())
+    }
+
+    fun cancelUpdate(context: Context) = NotificationManagerCompat.from(context).cancel(UPDATE, 0)
 
     fun cancel(context: Context, cardId: Int) = NotificationManagerCompat.from(context).cancel(USE, cardId)
 

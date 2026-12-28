@@ -46,7 +46,7 @@ abstract class AppTest {
         .execute().use { check(it.code == 200) { "$path: ${it.code}" } }
 
     @Before fun start() {
-        assumeTrue("test server not running", runCatching { post("test-reset") }.isSuccess)
+        assumeTrue("test server not running", runCatching { post("test-reset"); post("test-release/0") }.isSuccess)
         WorkManagerTestInitHelper.initializeTestWorkManager(app)
         shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
     }
@@ -241,5 +241,30 @@ class OtherDayTest : AppTest() {
         assertEquals(day.toString(), card("Gold Card").lastUsed)
         repo.store.pairing = pairing; repo.api.forgetAddress(); check()
         assertEquals(day.toString(), repo.api.sync().cards.first { it.id == gold.id }.lastUsed)
+    }
+}
+
+class UpdateTest : AppTest() {
+    @Test fun offersDownloadsAndOpensTheInstaller() {
+        pair(); repo.refresh()
+        check(); assertFalse(shown.any { it.tag == "update" })
+        post("test-release/${BuildConfig.VERSION_CODE}"); check(); assertNull(repo.update) // the same version is no update
+        post("test-release/999"); check(); check()
+        assertEquals(1, shown.count { it.tag == "update" })
+        app.getSystemService(NotificationManager::class.java).cancelAll(); check()
+        assertFalse("announced twice", shown.any { it.tag == "update" })
+        launch().use {
+            see("Version 9.9 of this app is ready."); shot("9-update"); tap("Update App")
+            var started: Intent? = null
+            ui.waitUntil(15_000) { ui.waitForIdle(); started = started ?: shadowOf(app).nextStartedActivity?.takeIf { it.action == Intent.ACTION_VIEW }; started != null }
+            assertEquals("application/vnd.android.package-archive", started!!.type)
+            assertEquals("content://com.rcodehub.creditkeepalive.files/updates/Credit-KeepAlive-999.apk", started!!.data.toString())
+            assertTrue(started!!.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0)
+        }
+        // a file that doesn't match what the server announced is never handed to the installer
+        repo.updates.deleteRecursively()
+        repo.store.saved = repo.store.saved!!.let { it.copy(android = it.android!!.copy(sha256 = "0".repeat(64))) }
+        assertTrue(runCatching { repo.downloadUpdate() }.exceptionOrNull() is Refused)
+        assertTrue(repo.updates.listFiles().isNullOrEmpty())
     }
 }

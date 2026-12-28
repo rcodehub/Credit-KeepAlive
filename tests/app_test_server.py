@@ -43,6 +43,19 @@ def _remind():
     return "ok"
 
 
-A.API_OPEN |= {"_reset", "_remind"}
+@A.app.post("/api/v1/test-release/<int:code>")
+def _release(code):
+    """Pretend this server carries another version of the app. 0 = none."""
+    import hashlib, json
+    A.ANDROID_DIR = tempfile.mkdtemp()
+    if code:
+        data = b"not a real app " * 1000
+        open(os.path.join(A.ANDROID_DIR, "Credit-KeepAlive.apk"), "wb").write(data)
+        json.dump({"code": code, "version": "9.9", "size": len(data), "sha256": hashlib.sha256(data).hexdigest()},
+                  open(os.path.join(A.ANDROID_DIR, "version.json"), "w"))
+    return "ok"
+
+
+A.API_OPEN |= {"_reset", "_remind", "_release"}
 if __name__ == "__main__":
     A.app.run(host="127.0.0.1", port=PORT, threaded=True)

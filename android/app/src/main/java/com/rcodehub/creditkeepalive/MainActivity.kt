@@ -1,6 +1,7 @@
 package com.rcodehub.creditkeepalive
 
 import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
@@ -34,7 +35,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
@@ -67,6 +70,19 @@ fun Main(model: MainViewModel, openCard: Int = 0, opened: () -> Unit = {}) {
 
     LifecycleResumeEffect(Unit) { model.refresh(); onPauseOrDispose { } }
     LaunchedEffect(state.message) { state.message?.let { snackbar.showSnackbar(it); model.say(null) } }
+    val context = LocalContext.current
+    LaunchedEffect(state.install) {
+        val file = state.install ?: return@LaunchedEffect
+        // Android checks that the update is signed like the installed app, then asks before installing it.
+        val uri = FileProvider.getUriForFile(context, context.packageName + ".files", file)
+        try {
+            context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+        } catch (_: ActivityNotFoundException) {
+            model.say("This phone can't open the installer. Download the app from the Phones page on the web instead.")
+        }
+        model.installOpened()
+    }
     LaunchedEffect(openCard) { if (openCard != 0) { tab = "cards"; over = "card/$openCard"; opened() } }
     LaunchedEffect(state.paired) { if (!state.paired) { tab = "cards"; over = null } }
 

@@ -100,6 +100,7 @@ fun SettingsScreen(state: UiState, model: MainViewModel, changeAddress: () -> Un
             Heading("Connection")
             Text(state.connectedTo?.takeIf { state.problem == null }?.let { "Connected to $it" } ?: state.problem ?: "Checking…", color = muted)
             Text("App ${BuildConfig.VERSION_NAME}" + if (state.serverVersion.isNotBlank()) ", server ${state.serverVersion}" else "", color = muted)
+            state.update?.let { UpdateNote(it, state, model) } ?: OutlinedButton(model::checkForUpdate, enabled = !state.busy) { Text("Check for Updates") }
             OutlinedButton(changeAddress, enabled = !state.busy) { Text("Change Address") }
             OutlinedButton({ leaving = true }, enabled = !state.busy, colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("Unpair This Phone") }
         }

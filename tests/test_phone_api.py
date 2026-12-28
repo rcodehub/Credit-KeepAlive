@@ -117,6 +117,21 @@ class PhoneApi(unittest.TestCase):
         conn = A.db(); codes = conn.execute("SELECT COUNT(*) FROM pair_codes").fetchone()[0]; conn.close()
         self.assertEqual(codes, 0)
 
+    def test_android_download(self):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        r = A.android_release()
+        data = open(os.path.join(A.ANDROID_DIR, "Credit-KeepAlive.apk"), "rb").read()
+        self.assertEqual(r["sha256"], hashlib.sha256(data).hexdigest())
+        gradle = open(os.path.join(root, "android", "app", "build.gradle.kts")).read()
+        self.assertIn(f"versionCode = {r['code']}\n", gradle, "run android/release.sh after changing the version")
+        self.assertIn(f'versionName = "{r["version"]}"', gradle)
+        _, h = self.pair()
+        self.assertEqual(self.phone.get("/api/v1/app.apk", headers=h).data, data)
+        self.assertEqual(self.phone.get("/api/v1/notices", headers=h).json["android"], r)
+        self.assertEqual(self.phone.get("/phones/Credit-KeepAlive.apk").status_code, 302)  # login needed
+        web = self.web.get("/phones/Credit-KeepAlive.apk")
+        self.assertEqual((web.data, web.mimetype), (data, A.APK_TYPE))
+
     def test_card_upkeep(self):
         _, h = self.pair()
         new = {"nickname": "Venture", "issuer": "Capital One", "owner": "Ann", "last4": "9876", "interval_days": 60,

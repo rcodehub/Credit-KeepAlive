@@ -32,6 +32,11 @@ class Store(context: Context) {
         get() = prefs.getLong("synced_at", 0)
         set(v) = prefs.edit { putLong("synced_at", v) }
 
+    /** The newest version a notification was already shown for, so each update is announced once. */
+    var announced: Int
+        get() = prefs.getInt("announced", 0)
+        set(v) = prefs.edit { putInt("announced", v) }
+
     @Synchronized fun pending(): List<PendingUse> = read("pending") ?: emptyList()
     @Synchronized fun addPending(use: PendingUse) = write("pending", pending() + use)
     @Synchronized fun removePending(requestId: String) = write("pending", pending().filter { it.requestId != requestId })
