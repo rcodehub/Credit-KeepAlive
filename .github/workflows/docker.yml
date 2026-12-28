@@ -75,7 +75,7 @@ jobs:
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       # Built and started here first, because it can include an ntfy release nobody has tried with this app yet.
-      - uses: docker/build-push-action@v6
+      - uses: docker/build-push-action@v7
         with:
           context: .
           load: true
@@ -88,7 +88,7 @@ jobs:
       - name: Check that the container starts
         run: .github/scripts/check_image.sh check:latest "$NTFY_VERSION"
 
-      - uses: docker/build-push-action@v6
+      - uses: docker/build-push-action@v7
         with:
           context: .
           push: true
