@@ -18,6 +18,8 @@ What Credit-KeepAlive can do now, grouped by area. The daily entries below have 
 
 ### 2026-12-28
 
+- Android app 1.2.1: updates download in the phone's browser, so the app no longer asks to install other apps. That permission is the likely cause of a Google Play Protect warning on 1.2.0.
+- Marking a card used now also shows when it is due next.
 - The Android app can be downloaded from the dashboard, and from every release on GitHub.
 - Android app 1.2.0: tells you when a new version is ready and installs it from your own server. The Phones page also has a download link.
 - ntfy 2.39.0, a security release. Each new image now picks up the newest ntfy by itself, and is published only after it starts and answers.

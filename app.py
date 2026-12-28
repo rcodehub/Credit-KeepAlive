@@ -4105,7 +4105,11 @@ def used(card_id):
     if d > date.today():
         d = date.today()
     mark_used(card_id, d.isoformat(), source="dashboard")
-    flash("Marked as used.")
+    conn = db()
+    row = conn.execute("SELECT * FROM cards WHERE id=?", (card_id,)).fetchone()
+    conn.close()
+    planned = row is not None and row["active"] and not row["auto_charge"]
+    flash(f"Marked as used on {_day_label(d)}." + (f" Next due {_day_label(card_due_date(row))}." if planned else ""))
     return redirect(url_for("index"))
 
 
@@ -6151,15 +6155,23 @@ def phone_remove(device_id):
 # -- the Android app's own updates: the container carries the version that belongs with it
 ANDROID_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "android-app")
 APK_TYPE = "application/vnd.android.package-archive"
+APK_REPO = "https://github.com/rcodehub/credit-keepalive"
+
+
+def android_url():
+    """Public download of exactly the app in this image: the build's commit is the last part of its version."""
+    commit = re.search(r"-([0-9a-f]{7,40})$", APP_VERSION or "")
+    return f"{APK_REPO}/raw/{commit[1]}/android-app/Credit-KeepAlive.apk" if commit \
+        else f"{APK_REPO}/releases/latest/download/Credit-KeepAlive.apk"
 
 
 def android_release():
-    """{code, version, size, sha256} of the app in this image, or None. Written by android/release.sh."""
+    """{code, version, size, sha256, url} of the app in this image, or None. Written by android/release.sh."""
     try:
         with open(os.path.join(ANDROID_DIR, "version.json"), encoding="utf-8") as f:
             info = json.load(f)
         if os.path.getsize(os.path.join(ANDROID_DIR, "Credit-KeepAlive.apk")) == info["size"]:
-            return {k: info[k] for k in ("code", "version", "size", "sha256")}
+            return {**{k: info[k] for k in ("code", "version", "size", "sha256")}, "url": android_url()}
     except (OSError, ValueError, KeyError):
         pass
     return None
@@ -6176,7 +6188,7 @@ def android_download():
     return _send_apk()
 
 
-@app.get(API_PREFIX + "app.apk")
+@app.get(API_PREFIX + "app.apk")  # app version 1.2.0 downloads here; newer ones open the url in the browser
 def api_android_download():
     return _send_apk()
 

@@ -133,6 +133,30 @@ class PhoneApi(unittest.TestCase):
         self.assertEqual((web.data, web.mimetype), (data, A.APK_TYPE))
         self.assertIn('href="/phones/Credit-KeepAlive.apk"', self.web.get("/").get_data(as_text=True))
 
+    def test_android_url_matches_the_build(self):
+        with __import__("unittest.mock").mock.patch.object(A, "APP_VERSION", "2026.12.28-42-051e076"):
+            self.assertTrue(A.android_url().endswith("/raw/051e076/android-app/Credit-KeepAlive.apk"))
+        with __import__("unittest.mock").mock.patch.object(A, "APP_VERSION", "dev"):
+            self.assertIn("/releases/latest/", A.android_url())
+
+    def test_setting_a_date_plans_the_next_one(self):
+        """However a use is set, the due date is planned again, counting from that day."""
+        _, h = self.pair()
+        body = dict(nickname="N", issuer="Bank", owner="", last4="", theme="ocean", interval_days=40, notes="", active=True, exact_day=False, auto_charge=False)
+        for how in ("web", "app", "edit"):
+            for was, picked in ((60, 3), (5, 20), (38, 0)):
+                cid = self.card(f"{how}{was}", used=ago(was), interval_days=40)
+                if how == "web":
+                    self.assertEqual(self.post(f"/cards/{cid}/used", used_on=ago(picked)).status_code, 302)
+                elif how == "app":
+                    self.phone.post(f"/api/v1/cards/{cid}/used", json={"used_on": ago(picked), "request_id": str(cid), "replaces": ago(was)}, headers=h)
+                else:
+                    self.phone.put(f"/api/v1/cards/{cid}", json={**body, "last_used": ago(picked)}, headers=h)
+                c = next(x for x in self.phone.get("/api/v1/sync", headers=h).json["cards"] if x["id"] == cid)
+                self.assertEqual(c["last_used"], ago(picked))
+                self.assertTrue(max(0, 30 - picked) <= c["days"] <= 40 - picked, (how, was, picked, c["days"]))
+        self.assertIn("Next due", self.web.get("/").get_data(as_text=True))
+
     def test_card_upkeep(self):
         _, h = self.pair()
         new = {"nickname": "Venture", "issuer": "Capital One", "owner": "Ann", "last4": "9876", "interval_days": 60,

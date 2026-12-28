@@ -2,8 +2,6 @@ package com.rcodehub.creditkeepalive
 
 import android.app.Application
 import android.content.Context
-import java.io.File
-import java.security.MessageDigest
 import java.time.LocalDate
 import java.util.UUID
 
@@ -14,10 +12,8 @@ class App : Application() {
         super.onCreate()
         Reminders.createChannels(this)
         if (repo.store.pairing != null) CheckWorker.schedule(this)
-        if (repo.update == null) { // this version is the newest, so the file it was installed from isn't needed
-            repo.updates.deleteRecursively()
-            Reminders.cancelUpdate(this)
-        }
+        cacheDir.resolve("updates").deleteRecursively() // downloads kept by version 1.2.0
+        if (repo.update == null) Reminders.cancelUpdate(this)
     }
 }
 
@@ -30,21 +26,6 @@ class Repo(private val context: Context) {
 
     /** A newer version of this app that the server carries, or null. */
     val update: AppRelease? get() = store.saved?.android?.takeIf { it.isNewer }
-    val updates get() = File(context.cacheDir, "updates")
-
-    /** Downloads the update, checks it and returns the file. A finished download is used again. */
-    fun downloadUpdate(): File {
-        val release = update ?: throw Refused(0, "You already have the newest version.")
-        val file = File(updates, "Credit-KeepAlive-${release.code}.apk")
-        fun matches(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) } == release.sha256
-        if (file.exists() && matches(file.readBytes())) return file
-        val bytes = api.app()
-        if (!matches(bytes)) throw Refused(0, "The download was incomplete or the server was just updated. Refresh and try again.")
-        updates.deleteRecursively(); updates.mkdirs()
-        file.writeBytes(bytes)
-        return file
-    }
-
     private fun announce(release: AppRelease?) {
         if (release == null || !release.isNewer || release.code <= store.announced || !Reminders.allowed(context)) return
         Reminders.showUpdate(context, release)

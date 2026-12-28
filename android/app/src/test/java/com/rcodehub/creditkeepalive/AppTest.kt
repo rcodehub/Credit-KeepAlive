@@ -232,6 +232,7 @@ class OtherDayTest : AppTest() {
             ui.waitUntil(15_000) { ui.waitForIdle(); repo.store.pending().isEmpty() && repo.api.history(card("Venture X").id).isNotEmpty() }
             assertEquals(picked.toString(), repo.api.sync().cards.first { it.nickname == "Venture X" }.lastUsed)
             ui.waitUntil(15_000) { ui.waitForIdle(); card("Venture X").lastUsed == picked.toString() }
+            see("as used on ${niceDate(picked.toString())}. Next due ${niceDate(card("Venture X").nextDue)}.")
         }
         // The same without a connection: shown at once, and right after it is sent.
         val pairing = repo.store.pairing!!; val gold = card("Gold Card")
@@ -245,7 +246,7 @@ class OtherDayTest : AppTest() {
 }
 
 class UpdateTest : AppTest() {
-    @Test fun offersDownloadsAndOpensTheInstaller() {
+    @Test fun offersTheUpdateInTheBrowser() {
         pair(); repo.refresh()
         check(); assertFalse(shown.any { it.tag == "update" })
         post("test-release/${BuildConfig.VERSION_CODE}"); check(); assertNull(repo.update) // the same version is no update
@@ -254,17 +255,14 @@ class UpdateTest : AppTest() {
         app.getSystemService(NotificationManager::class.java).cancelAll(); check()
         assertFalse("announced twice", shown.any { it.tag == "update" })
         launch().use {
-            see("Version 9.9 of this app is ready."); shot("9-update"); tap("Update App")
-            var started: Intent? = null
-            ui.waitUntil(15_000) { ui.waitForIdle(); started = started ?: shadowOf(app).nextStartedActivity?.takeIf { it.action == Intent.ACTION_VIEW }; started != null }
-            assertEquals("application/vnd.android.package-archive", started!!.type)
-            assertEquals("content://com.rcodehub.creditkeepalive.files/updates/Credit-KeepAlive-999.apk", started!!.data.toString())
-            assertTrue(started!!.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0)
+            see("Version 9.9 is ready"); shot("9-update"); tap("Download Update"); ui.waitForIdle()
+            val started = shadowOf(app).nextStartedActivity
+            assertEquals(Intent.ACTION_VIEW, started.action)
+            assertTrue(started.data.toString(), started.data.toString().startsWith("https://github.com/rcodehub/credit-keepalive/"))
         }
-        // a file that doesn't match what the server announced is never handed to the installer
-        repo.updates.deleteRecursively()
-        repo.store.saved = repo.store.saved!!.let { it.copy(android = it.android!!.copy(sha256 = "0".repeat(64))) }
-        assertTrue(runCatching { repo.downloadUpdate() }.exceptionOrNull() is Refused)
-        assertTrue(repo.updates.listFiles().isNullOrEmpty())
+        assertEquals("https://github.com/rcodehub/credit-keepalive/releases/latest/download/Credit-KeepAlive.apk", AppRelease(9, "9", "https://evil.example/x.apk").download)
+        // Play Protect warns about apps that can install others.
+        val asked = app.packageManager.getPackageInfo(app.packageName, android.content.pm.PackageManager.GET_PERMISSIONS).requestedPermissions!!
+        assertFalse(asked.contains("android.permission.REQUEST_INSTALL_PACKAGES"))
     }
 }

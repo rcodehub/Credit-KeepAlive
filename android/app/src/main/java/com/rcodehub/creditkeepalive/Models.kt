@@ -66,8 +66,14 @@ data class Notice(
 
 /** The app version the server carries. */
 @Serializable
-data class AppRelease(val code: Int, val version: String, val size: Long, val sha256: String) {
+data class AppRelease(val code: Int, val version: String, val url: String = "") {
     val isNewer get() = code > BuildConfig.VERSION_CODE
+
+    /** Where the browser downloads it. The app doesn't install it itself: that needs a permission Play Protect
+     *  treats as a sign of malware. Only this project's own GitHub page is ever opened. */
+    val download get() = url.takeIf { it.startsWith("$PROJECT/") } ?: "$PROJECT/releases/latest/download/Credit-KeepAlive.apk"
+
+    companion object { const val PROJECT = "https://github.com/rcodehub/credit-keepalive" }
 }
 
 @Serializable

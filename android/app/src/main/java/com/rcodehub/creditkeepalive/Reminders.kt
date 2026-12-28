@@ -78,7 +78,7 @@ object Reminders {
             .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE)
         NotificationManagerCompat.from(context).notify(UPDATE, 0, NotificationCompat.Builder(context, UPDATES)
             .setSmallIcon(R.drawable.ic_notify).setColor(0xFF3B6CF6.toInt()).setContentTitle("App update ready")
-            .setContentText("Open Credit-KeepAlive to install version ${release.version}.").setContentIntent(open).setAutoCancel(true).build())
+            .setContentText("Open Credit-KeepAlive to get version ${release.version}.").setContentIntent(open).setAutoCancel(true).build())
     }
 
     fun cancelUpdate(context: Context) = NotificationManagerCompat.from(context).cancel(UPDATE, 0)

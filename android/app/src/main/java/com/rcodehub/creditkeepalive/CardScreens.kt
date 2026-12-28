@@ -2,6 +2,8 @@
 
 package com.rcodehub.creditkeepalive
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -27,11 +29,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -93,13 +97,19 @@ fun ProblemNote(state: UiState, model: MainViewModel, changeAddress: () -> Unit)
 }
 
 @Composable
-fun UpdateNote(release: AppRelease, state: UiState, model: MainViewModel) =
+fun UpdateNote(release: AppRelease, model: MainViewModel) {
+    val context = LocalContext.current
     Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
-        Row(Modifier.padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("Version ${release.version} of this app is ready.", Modifier.weight(1f))
-            TextButton(model::downloadUpdate, enabled = !state.downloading) { Text(if (state.downloading) "Downloading…" else "Update App") }
+        Column(Modifier.padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 4.dp)) {
+            Text("Version ${release.version} is ready", fontWeight = FontWeight.SemiBold)
+            Text("It downloads in your browser. Open the finished download to install it.", style = MaterialTheme.typography.bodyMedium)
+            TextButton({
+                try { context.startActivity(Intent(Intent.ACTION_VIEW, release.download.toUri())) }
+                catch (_: ActivityNotFoundException) { model.say("This phone has no browser to download with.") }
+            }, Modifier.align(Alignment.End)) { Text("Download Update") }
         }
     }
+}
 
 @Composable
 fun CardsScreen(state: UiState, model: MainViewModel, open: (Int) -> Unit, add: () -> Unit, changeAddress: () -> Unit) {
@@ -124,7 +134,7 @@ fun CardsScreen(state: UiState, model: MainViewModel, open: (Int) -> Unit, add: 
         PullToRefreshBox(state.refreshing, { model.refresh() }, Modifier.padding(pad).fillMaxSize()) {
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp, 4.dp, 16.dp, 96.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 item(key = "note") { ProblemNote(state, model, changeAddress) }
-                state.update?.let { item(key = "update") { UpdateNote(it, state, model) } }
+                state.update?.let { item(key = "update") { UpdateNote(it, model) } }
                 if (state.cards.isNotEmpty()) item(key = "filters") {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         for ((key, text) in listOf("all" to "All", "due" to "Due ($due)", "paused" to "Paused ($paused)"))

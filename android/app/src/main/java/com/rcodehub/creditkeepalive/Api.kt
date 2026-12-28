@@ -32,9 +32,6 @@ class Api(private val store: Store) {
     private val probe = client.newBuilder().connectTimeout(2500, TimeUnit.MILLISECONDS)
         .readTimeout(8, TimeUnit.SECONDS).callTimeout(10, TimeUnit.SECONDS).build()
 
-    // The app itself is several megabytes, which can take minutes on a slow connection.
-    private val download = client.newBuilder().readTimeout(60, TimeUnit.SECONDS).callTimeout(15, TimeUnit.MINUTES).build()
-
     @Volatile private var chosen: Pair<String, Long>? = null
 
     /** The address that last worked, for the Settings screen. */
@@ -95,17 +92,17 @@ class Api(private val store: Store) {
         }
     }
 
-    private fun raw(method: String, path: String, body: String? = null, via: OkHttpClient = client): ByteArray {
+    private fun raw(method: String, path: String, body: String? = null): ByteArray {
         val pairing = store.pairing ?: throw NotPaired()
         val request = Request.Builder().url(base(pairing) + "/api/v1/" + path)
             .header("Authorization", "Bearer ${pairing.key}")
             .method(method, if (method == "GET") null else (body ?: "{}").toRequestBody(JSON_TYPE)).build()
-        return send(request, via)
+        return send(request)
     }
 
-    private fun send(request: Request, via: OkHttpClient = client): ByteArray {
+    private fun send(request: Request): ByteArray {
         try {
-            via.newCall(request).execute().use { r ->
+            client.newCall(request).execute().use { r ->
                 val bytes = r.body.bytes()
                 if (r.isSuccessful) return bytes
                 val message = runCatching { json.decodeFromString<Map<String, String>>(bytes.decodeToString())["error"] }.getOrNull()
@@ -159,7 +156,6 @@ class Api(private val store: Store) {
     fun remind(who: String) { raw("PUT", "device", json.encodeToString(mapOf("remind" to who))) }
     fun test() { raw("POST", "device/test") }
     fun unpair() { raw("DELETE", "device") }
-    fun app(): ByteArray = raw("GET", "app.apk", via = download)
     fun image(file: String): ByteArray = raw("GET", "images/$file")
 
     companion object {

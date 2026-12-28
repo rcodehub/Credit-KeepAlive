@@ -11,7 +11,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
 import java.io.IOException
 import java.time.LocalDate
 
@@ -35,9 +34,6 @@ data class UiState(
     val removed: Boolean = false,
     /** A newer version of this app, or null. */
     val update: AppRelease? = null,
-    val downloading: Boolean = false,
-    /** A checked download, ready for Android's installer. */
-    val install: File? = null,
     /** Shown once at the bottom of the screen. */
     val message: String? = null,
 )
@@ -75,18 +71,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { fromStore(it) }
     }) { repo.refresh() }
 
-    fun downloadUpdate() {
-        if (_state.value.downloading) return
-        _state.update { it.copy(downloading = true) }
-        viewModelScope.launch {
-            var file: File? = null
-            val error = attempt { file = repo.downloadUpdate() }
-            _state.update { it.copy(downloading = false, install = file, message = error?.message ?: it.message) }
-        }
-    }
-
-    fun installOpened() = _state.update { it.copy(install = null) }
-
     private suspend fun attempt(block: () -> Unit): IOException? = withContext(io) {
         try { block(); null } catch (e: IOException) { e }
     }
@@ -120,12 +104,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             _state.update {
                 fromStore(it).copy(
                     problem = error?.message, removed = error is NotPaired,
-                    message = if (error == null) "Marked ${card.nickname} as used${picked?.let { d -> " on ${niceDate(d.toString())}" } ?: ""}." else "Saved on this phone. It will be sent when Credit-KeepAlive can be reached.",
+                    message = if (error == null) usedMessage(card, picked) else "Saved on this phone. It will be sent when Credit-KeepAlive can be reached.",
                 )
             }
             if (error is Offline) CheckWorker.now(getApplication())
             if (historyShown) loadHistory(historyCard)
         }
+    }
+
+    /** Says when the card comes up next, so it's clear that the date was worked out again. */
+    private fun usedMessage(card: Card, picked: LocalDate?): String {
+        val now = repo.cards().firstOrNull { it.id == card.id }
+        val next = now?.takeIf { it.active && !it.autoCharge }?.let { " Next due ${niceDate(it.nextDue)}." } ?: ""
+        return "Marked ${card.nickname} as used" + (picked?.let { " on ${niceDate(it.toString())}" } ?: "") + "." + next
     }
 
     private var historyShown = false

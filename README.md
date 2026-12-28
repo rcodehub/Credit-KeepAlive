@@ -115,7 +115,7 @@ If the address changes while a phone is away from home, use **Change Address** i
 
 If the public address is behind a login page such as Cloudflare Access, let `/api/v1/` through it. Each phone has its own key, and removing the phone on the Phones page ends its access at once.
 
-The container carries the app version that belongs with it. After you update the container, the app offers the update within about 15 minutes, or at once when you open it.
+The container carries the app version that belongs with it. After you update the container, the app offers the update within about 15 minutes, or at once when you open it. The download opens in the phone's browser, and you install it from there.
 
 The source and build steps are in [android](android/README.md).
 
