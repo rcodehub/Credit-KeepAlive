@@ -13,7 +13,7 @@
 
 BETA: under active development and updated often.
 
-Includes a built-in ntfy server for phone notifications. Only the last 4 digits of each card are stored.
+Phones can use the Android app, the iPhone Home Screen web app, or the built-in ntfy server for reminders. Only the last 4 digits of each card are stored.
 
 Created entirely by AI (Claude). Tested, but not in every situation. Do your own due diligence before exposing it to the internet.</Overview>
   <Category>Productivity:</Category>
@@ -27,7 +27,12 @@ Created entirely by AI (Claude). Tested, but not in every situation. Do your own
   <DonateText/>
   <DonateLink/>
   <Requires/>
-  <Changes>### 2026-11-26
+  <Changes>### 2026-12-28
+- Android app and iPhone Home Screen web app, with their own reminders.
+- Auto-charge option for cards with a recurring charge.
+- Stronger protection when opened to the internet, and the newest ntfy in every build.
+
+### 2026-11-26
 - Due dates are spread for each owner separately, with a random day in each card's window.
 - Fixed due date option for cards that must keep their cycle end.
 - Overview page of all cards by owner.
