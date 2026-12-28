@@ -111,6 +111,8 @@ The app is an alternative to ntfy for Android phones (Android 8 or later). It sh
 
 The app tries the home address first, then the public one. The public address must use https. Uses marked without a connection are kept on the phone and sent later. The app checks for reminders about every 15 minutes, and Android may delay that while the phone sleeps. **Allow Background Checks** in the app's Settings helps.
 
+**Tailscale** works too, by the 100.x address, the device name or an https name ending in .ts.net. Add it to one phone with **Change Address** in the app: it is kept next to the home and public addresses. An iPhone needs the https one.
+
 If the address changes while a phone is away from home, use **Change Address** in the app. For all phones, use **Phones → Save Addresses** on the web.
 
 If the public address is behind a login page such as Cloudflare Access, let `/api/v1/` through it. Each phone has its own key, and removing the phone on the Phones page ends its access at once.

@@ -41,6 +41,25 @@ class Security(unittest.TestCase):
         self.assertEqual(self.guess("right password", X_Forwarded_For="45.41.0.1"), "locked")
         self.assertEqual(self.guess("right password", X_Forwarded_For="192.168.1.5"), "in")
 
+    def test_tailscale_is_never_treated_as_outside(self):
+        for i in range(50):  # strangers have used up the outside guesses
+            self.guess(X_Forwarded_For=f"45.40.{i}.1")
+        serve = {"X_Forwarded_For": "100.101.1.2", "X_Forwarded_Proto": "https"}  # Tailscale Serve or TSDProxy
+        self.assertEqual(self.guess("right password", **serve), "in")
+        for peer in ("100.101.1.2", "fd7a:115c:a1e0::5", "127.0.0.1", "172.17.0.1"):  # straight to the container
+            c = A.app.test_client()
+            with c.session_transaction() as s:
+                s["csrf"] = "t"
+            r = c.post("/login", data={"csrf_token": "t", "password": "right password"}, environ_overrides={"REMOTE_ADDR": peer})
+            self.assertEqual(r.status_code, 302, peer)
+        for _ in range(6):
+            self.guess(X_Forwarded_For="fd7a:115c:a1e0::5")
+        self.assertEqual(self.guess("right password", X_Forwarded_For="fd7a:115c:a1e0::6"), "in")
+        for home in ("http://100.101.1.2:8686", "http://tower:8686", "http://tower.tail1234.ts.net:8686", "https://keepalive.tail1234.ts.net"):
+            self.assertTrue(self.code(home=home), home)
+        for home in ("http://tower.ts.net.example.com", "http://fakets.net"):
+            self.assertIsNone(self.code(home=home), home)
+
     def test_bad_keys_do_not_lock_out_a_paired_phone(self):
         A.TRUST_PROXY = False
         _, h = self.pair()

@@ -172,7 +172,7 @@ class Api(private val store: Store) {
 
         private fun hex(bytes: ByteArray) = bytes.joinToString("") { "%02x".format(it) }
 
-        /** https anywhere, but plain http only on a home network. */
+        /** https anywhere, but plain http only on a home network or a tailnet, which Tailscale encrypts itself. */
         fun allowedAddress(address: String): Boolean {
             val url = address.toHttpUrlOrNull() ?: return false
             return url.isHttps || isPrivateHost(url.host)
@@ -185,7 +185,7 @@ class Api(private val store: Store) {
                 return a == 10 || a == 127 || (a == 172 && b in 16..31) || (a == 192 && b == 168) || (a == 100 && b in 64..127)
             }
             if (":" in host) return host == "::1" || host.startsWith("fc") || host.startsWith("fd") || host.startsWith("fe80")
-            return "." !in host || listOf(".local", ".lan", ".home", ".internal", ".home.arpa").any(host::endsWith)
+            return "." !in host || listOf(".local", ".lan", ".home", ".internal", ".home.arpa", ".ts.net").any(host::endsWith)
         }
     }
 }
@@ -206,6 +206,8 @@ data class PairLink(val code: String, val addresses: List<String>) {
             val text = address.trim().trimEnd('/')
             val full = when {
                 "://" in text -> text
+                // Tailscale Serve answers over https without a port; a port means the container itself, over http.
+                text.endsWith(".ts.net", ignoreCase = true) -> "https://$text"
                 Api.isPrivateHost(text.substringBefore("/").substringBefore(":")) -> "http://$text"
                 else -> "https://$text"
             }

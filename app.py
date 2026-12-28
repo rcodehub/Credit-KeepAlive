@@ -2660,7 +2660,7 @@ PHONES = r"""{% extends 'base.html' %}
   <div class="two">
     <label>Home address
       <input name="home" value="{{ home }}" placeholder="http://192.168.1.50:8686">
-      <span class="meta">Tried first. Works on your own network.</span>
+      <span class="meta">Tried first. Your own network, or a Tailscale address.</span>
     </label>
     <label>Public address
       <input name="public" value="{{ public }}" placeholder="https://keepalive.example.com">
@@ -3640,7 +3640,9 @@ def client_ip():
     ip = visitor_ip() if TRUST_PROXY else _ip(request.remote_addr)
     if ip is None:
         return "?"
-    return str(ipaddress.ip_network((ip, 64), strict=False)) if ip.version == 6 else str(ip)
+    if ip.version == 6 and not ip.is_private:  # at home and on a tailnet, many devices share one /64
+        return str(ipaddress.ip_network((ip, 64), strict=False))
+    return str(ip)
 
 
 def from_outside():
@@ -6013,13 +6015,14 @@ def _sha(text):
 
 
 def is_private_host(host):
-    """True for addresses on a home network, where plain http is normal."""
+    """True for addresses on a home network or a tailnet, where plain http is fine: Tailscale (*.ts.net,
+    100.64.0.0/10) encrypts everything itself."""
     host = (host or "").lower()
     try:
         ip = ipaddress.ip_address(host)
         return ip.is_private or ip.is_loopback or ip in ipaddress.ip_network("100.64.0.0/10")
     except ValueError:
-        return bool(host) and ("." not in host or host.endswith((".local", ".lan", ".home", ".internal", ".home.arpa")))
+        return bool(host) and ("." not in host or host.endswith((".local", ".lan", ".home", ".internal", ".home.arpa", ".ts.net")))
 
 
 def clean_address(raw):
