@@ -219,17 +219,19 @@ class AddressTest : AppTest() {
 }
 
 class OtherDayTest : AppTest() {
-    /** A date picked by hand counts even when it is earlier than the last use on record. */
+    /** The calendar opens on this month, and a date picked by hand counts even when it is earlier than the last use. */
     @Test fun usedOnAnEarlierDay() {
         pair(); repo.refresh()
-        val before = LocalDate.parse(card("Venture X").lastUsed!!)
-        val picked = if (before.dayOfMonth > 1) before.withDayOfMonth(1) else before.withDayOfMonth(2).takeIf { !it.isAfter(LocalDate.now()) } ?: return
+        // The card's last use is moved two months back: the calendar must still open on this month.
+        val today = LocalDate.now()
+        repo.markUsed(card("Venture X").id, today.minusMonths(2), picked = true); repo.refresh()
+        val picked = if (today.dayOfMonth > 1) today.withDayOfMonth(1) else today
         launch(Intent(app, MainActivity::class.java).putExtra(MainActivity.CARD, card("Venture X").id)).use {
             tap("Used on Another Day")
             val name = picked.format(java.time.format.DateTimeFormatter.ofPattern("EEEE, MMMM d, yyyy", java.util.Locale.US))
             see(name); ui.onAllNodesWithText(name, substring = true).onLast().performClick()
             ui.onNode(hasText("Choose Date") or hasText("Mark Used")).performClick()
-            ui.waitUntil(15_000) { ui.waitForIdle(); repo.store.pending().isEmpty() && repo.api.history(card("Venture X").id).isNotEmpty() }
+            ui.waitUntil(15_000) { ui.waitForIdle(); card("Venture X").lastUsed == picked.toString() && repo.store.pending().isEmpty() }
             assertEquals(picked.toString(), repo.api.sync().cards.first { it.nickname == "Venture X" }.lastUsed)
             ui.waitUntil(15_000) { ui.waitForIdle(); card("Venture X").lastUsed == picked.toString() }
             see("as used on ${niceDate(picked.toString())}. Next due ${niceDate(card("Venture X").nextDue)}.")

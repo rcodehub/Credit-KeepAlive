@@ -217,7 +217,7 @@ fun CardScreen(state: UiState, model: MainViewModel, card: Card, snackbar: Snack
             HistoryList(state.history?.filter { it.cardId == card.id }, showCard = false, model)
         }
     }
-    if (picking) DayPicker(card.lastUsed, "Mark Used", { picking = false }) { picking = false; model.markUsed(card, it) }
+    if (picking) DayPicker(null, "Mark Used", { picking = false }) { picking = false; model.markUsed(card, it) }
 }
 
 @Composable

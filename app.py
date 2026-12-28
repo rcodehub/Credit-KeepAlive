@@ -2706,7 +2706,7 @@ REMIND = r"""{% extends 'base.html' %}
   {% else %}
   <form method="post" action="{{ url_for('used', card_id=c.id) }}"><button class="primary" style="width:100%;padding:14px;justify-content:center;text-align:center" type="submit">Mark Used Today</button></form>
   <form method="post" action="{{ url_for('used', card_id=c.id) }}" class="actions">
-    <input type="date" name="used_on" aria-label="Day it was used" value="{{ c.last_used or today }}" max="{{ today }}" style="flex:1">
+    <input type="date" name="used_on" aria-label="Day it was used" value="{{ today }}" max="{{ today }}" style="flex:1">
     <button class="ghost" type="submit">Used That Day</button>
   </form>
   <a class="meta" href="{{ url_for('index') }}">All Cards</a>
